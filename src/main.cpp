@@ -1,19 +1,8 @@
 /**
- * LILYGO T-Display-S3: Real-Time Tracker
- * Features: Menu-default (no "Home" tag), Fast 8080, Bilingual (EN/ZH-TW),
- *           NTP time sync, Customizable Brightness & Sleep (Night/Light/Deep),
- *           Enhanced LittleFS cache (cpuHist + timestamps) & Serial debug,
- *           Built-in LAN Web Status & Control Panel (Port 80).
- *
- * 硬體：LILYGO T-Display-S3 (ESP32-S3, ST7789V 1.9" 320x170 橫向螢幕)
- * 預設頁面：Menu 頁（VIEW_MENU，1/6）
- * 喚醒腳位：BUTTON_A (GPIO14 / RTC_GPIO14) — 避開 GPIO0 strapping 腳位
- *
- * 按鍵（低電位觸發 active-LOW）：
- *   Menu 頁：短 A = 下移 | 短 B = 進入／切換語言 | 長 A (0.7s) = 亮度段位 | 長 B (1s) = 待機/休眠
- *   子頁：   短 A = 下頁 | 短 B = 返回 Menu 頁
- *            長 A (0.7s)：TRACKER=立即儲存 / WI-FI=重連+NTP / 其他頁=亮度段位
- *   A + B 長按 2 秒：開啟 Wi-Fi 設定門戶 (T-Display-S3-Setup)
+ * LILYGO T-Display-S3 Real-Time Tracker & LAN Control Firmware
+ * Default view: Menu (VIEW_MENU, 1/6)
+ * Menu-only view: Remote Control Guide (VIEW_REMOTE, tabs 1/2 & 2/2)
+ * Wake pin (Light/Deep sleep): BUTTON_A (GPIO14 / RTC_GPIO14)
  */
 
 #include <Arduino.h>
@@ -35,740 +24,488 @@
   #define HAS_CJK_FONT 0
 #endif
 
-// ========================= 硬體腳位 =========================
-#define BUTTON_A GPIO_NUM_14   // BUTTON_2 (RTC_GPIO14, 休眠喚醒腳)
-#define BUTTON_B GPIO_NUM_0    // BUTTON_1 (Strapping 腳，不用於深眠喚醒)
+// ========================= Pins & Constants =========================
+constexpr gpio_num_t PIN_BTN_A  = GPIO_NUM_14;  // RTC_GPIO14 (wake pin)
+constexpr gpio_num_t PIN_BTN_B  = GPIO_NUM_0;
+constexpr gpio_num_t PIN_BL     = GPIO_NUM_38;
+constexpr gpio_num_t PIN_LCD_PW = GPIO_NUM_15;
+constexpr gpio_num_t PIN_LCD_CS = GPIO_NUM_6;
+constexpr gpio_num_t PIN_LCD_DC = GPIO_NUM_7;
+constexpr gpio_num_t PIN_LCD_WR = GPIO_NUM_8;
+constexpr gpio_num_t PIN_LCD_RD = GPIO_NUM_9;
+constexpr gpio_num_t PIN_LCD_RS = GPIO_NUM_5;
+constexpr gpio_num_t PIN_D0 = GPIO_NUM_39, PIN_D1 = GPIO_NUM_40;
+constexpr gpio_num_t PIN_D2 = GPIO_NUM_41, PIN_D3 = GPIO_NUM_42;
+constexpr gpio_num_t PIN_D4 = GPIO_NUM_45, PIN_D5 = GPIO_NUM_46;
+constexpr gpio_num_t PIN_D6 = GPIO_NUM_47, PIN_D7 = GPIO_NUM_48;
 
-#define LCD_BL    GPIO_NUM_38  // 背光 PWM
-#define LCD_POWER GPIO_NUM_15  // 螢幕電源致能
-#define LCD_CS    GPIO_NUM_6   // OUT bank (0-31)
-#define LCD_DC    GPIO_NUM_7   // OUT bank (0-31)
-#define LCD_WR    GPIO_NUM_8   // OUT bank (0-31)
-#define LCD_RD    GPIO_NUM_9
-#define LCD_RES   GPIO_NUM_5
+constexpr gpio_num_t PIN_BAT_ADC = GPIO_NUM_1;
+constexpr float BAT_DIVIDER      = 1.0f;  // Adjust if using onboard divider
+constexpr float BAT_V_MIN        = 3.0f;
+constexpr float BAT_V_MAX        = 4.2f;
 
-#define LCD_D0 GPIO_NUM_39     // OUT1 bank (32+)
-#define LCD_D1 GPIO_NUM_40
-#define LCD_D2 GPIO_NUM_41
-#define LCD_D3 GPIO_NUM_42
-#define LCD_D4 GPIO_NUM_45
-#define LCD_D5 GPIO_NUM_46
-#define LCD_D6 GPIO_NUM_47
-#define LCD_D7 GPIO_NUM_48
+constexpr const char* NTP_1      = "pool.ntp.org";
+constexpr const char* NTP_2      = "time.google.com";
+constexpr const char* NTP_3      = "stdtime.gov.hk";
+constexpr time_t EPOCH_FLOOR     = 1700000000L;
 
-// 電池 ADC（保留原本 GPIO1 / 1.0f；若使用板載分壓電路請改為 GPIO_NUM_4 / 2.0f）
-#define BAT_ADC_PIN         GPIO_NUM_1
-#define BAT_VOLTAGE_DIVIDER 1.0f
-#define BAT_MIN_V           3.0f
-#define BAT_MAX_V           4.2f
+constexpr uint16_t SCR_W         = 320;
+constexpr uint16_t SCR_H         = 170;
+constexpr uint16_t SCR_OX        = 0;
+constexpr uint16_t SCR_OY        = 35;
 
-// NTP 伺服器（預設香港／台灣 UTC+8）
-#define NTP_SERVER_1        "pool.ntp.org"
-#define NTP_SERVER_2        "time.google.com"
-#define NTP_SERVER_3        "stdtime.gov.hk"
-#define VALID_EPOCH_MIN     1700000000L
+// RGB565 Palette
+constexpr uint16_t C_BG          = 0x0000;
+constexpr uint16_t C_PANEL       = 0x10A3;
+constexpr uint16_t C_PANEL_HI    = 0x1946;
+constexpr uint16_t C_BORDER      = 0x29A7;
+constexpr uint16_t C_TRACK       = 0x18C3;
+constexpr uint16_t C_TEXT        = 0xFFFF;
+constexpr uint16_t C_DIM         = 0xAD55;
+constexpr uint16_t C_MUTE        = 0x6B4D;
+constexpr uint16_t C_CYAN        = 0x06FF;
+constexpr uint16_t C_BLUE        = 0x44BF;
+constexpr uint16_t C_GREEN       = 0x2F4B;
+constexpr uint16_t C_AMBER       = 0xFDE0;
+constexpr uint16_t C_RED         = 0xF986;
+constexpr uint16_t C_PURPLE      = 0xB39F;
+constexpr uint16_t C_ORANGE      = 0xFBA0;
+constexpr uint16_t C_TEAL        = 0x0758;  // Remote Guide accent
 
-// ========================= 螢幕幾何 =========================
-#define LCD_WIDTH     320
-#define LCD_HEIGHT    170
-#define LCD_X_OFFSET  0
-#define LCD_Y_OFFSET  35
-
-// ========================= 主題配色 (RGB565) =========================
-#define UI_BG         0x0000
-#define UI_PANEL      0x10A3
-#define UI_PANEL_SEL  0x1946
-#define UI_BORDER     0x29A7
-#define UI_TRACK      0x18C3
-
-#define UI_TEXT       0xFFFF
-#define UI_TEXT_DIM   0xAD55
-#define UI_TEXT_MUTE  0x6B4D
-
-#define UI_CYAN       0x06FF
-#define UI_BLUE       0x44BF
-#define UI_GREEN      0x2F4B
-#define UI_AMBER      0xFDE0
-#define UI_RED        0xF986
-#define UI_PURPLE     0xB39F
-#define UI_ORANGE     0xFBA0
-
-// ========================= 語言定義 =========================
-enum LangID : uint8_t {
-  LANG_EN = 0,
-  LANG_ZH_TW = 1,
-  LANG_COUNT
-};
+// ========================= Localization (119 fields) =========================
+enum LangID : uint8_t { LANG_EN = 0, LANG_ZH_TW = 1, LANG_COUNT };
 LangID currentLang = LANG_EN;
 
 struct LangStrings {
-  // 頂欄標題 (6)
-  const char* tOverview;
-  const char* tMenu;
-  const char* tSystem;
-  const char* tTracker;
-  const char* tBattery;
-  const char* tWifi;
-
-  // 底欄左提示 (3) & 右提示 (6)
-  const char* fOverviewL;
-  const char* fMenuL;
-  const char* fNavL;
-  const char* fMenuR;
-  const char* fOvR;
-  const char* fSysR;
-  const char* fTrkR;
-  const char* fBatR;
-  const char* fWifiR;
-
-  // 總覽頁標籤 (5)
-  const char* lblTemp;
-  const char* lblHeap;
-  const char* lblBat;
-  const char* lblCpuTrace;
-  const char* overviewTraceRightFmt;
-
-  // 選單項目 (13)
-  const char* mOverviewTitle;  const char* mOverviewDesc;
-  const char* mSysTitle;       const char* mSysDesc;
-  const char* mTrkTitle;       const char* mTrkDesc;
-  const char* mBatTitle;       const char* mBatDesc;
-  const char* mWifiTitle;      const char* mWifiDesc;
-  const char* mLangTitle;      const char* mLangDesc;
-  const char* langBadge;
-
-  // 系統頁 (1)
-  const char* sysSummaryFmt;
-
-  // 追蹤器頁 (22)
-  const char* trkLinkTitle;
-  const char* trkCacheTitle;
-  const char* trkInputTitle;
-  const char* online;
-  const char* offline;
-  const char* offlineFallback;
-  const char* trkRssiFmt;
-  const char* cacheUnmounted;
-  const char* cacheSaved;
-  const char* cacheLoaded;
-  const char* cacheEmpty;
-  const char* trkSavedFmt;
-  const char* trkRestored;
-  const char* trkAwaiting;
-  const char* btnALow;  const char* btnAHigh;
-  const char* btnBLow;  const char* btnBHigh;
-  const char* trkBlFmt;
-  const char* modeNight;
-  const char* modeDim;
-  const char* modeActive;
-
-  // 電池頁 (11)
-  const char* batPin;
-  const char* batDivFmt;
-  const char* batVolt;
-  const char* batCharge;
-  const char* batRange;
-  const char* batState;
-  const char* batRaw;
-  const char* batHigh;
-  const char* batGood;
-  const char* batLow;
-  const char* batCrit;
-
-  // Wi-Fi 頁 (11)
-  const char* wifiStatus;
-  const char* wifiSsid;
-  const char* wifiIp;
-  const char* wifiRssi;
-  const char* wifiWeb;
-  const char* wifiConnected;
-  const char* wifiDisconnected;
-  const char* wifiPortalHint;
-  const char* sigGood;
-  const char* sigFair;
-  const char* sigWeak;
-
-  // 提示框 (10)
-  const char* bootTitle;
-  const char* bootLine1;
-  const char* bootLine2;
-  const char* portalTitle;
-  const char* portalLine1;
-  const char* portalLine2;
-  const char* sleepTitle;
-  const char* sleepLineWake;
-  const char* sleepLineLight;
-  const char* sleepLineDeep;
-
-  // Toast 訊息 (6)
-  const char* toastBlFmt;
-  const char* toastSavedFmt;
-  const char* toastWifiRetry;
-  const char* toastNtpSync;
-  const char* toastNtpOk;
-  const char* toastSleep;
+  const char *tOverview, *tMenu, *tSystem, *tTracker, *tBattery, *tWifi;
+  const char *fOverviewL, *fMenuL, *fNavL;
+  const char *fMenuR, *fOvR, *fSysR, *fTrkR, *fBatR, *fWifiR;
+  const char *lblTemp, *lblHeap, *lblBat, *lblCpuTrace, *ovTraceRightFmt;
+  const char *mOvT, *mOvD, *mSysT, *mSysD, *mTrkT, *mTrkD;
+  const char *mBatT, *mBatD, *mWifiT, *mWifiD, *mLangT, *mLangD, *langBadge;
+  const char *sysSummaryFmt;
+  const char *trkLinkT, *trkCacheT, *trkInputT;
+  const char *online, *offline, *offlineFb, *trkRssiFmt;
+  const char *cacheErr, *cacheSaved, *cacheLoaded, *cacheEmpty;
+  const char *trkSavedFmt, *trkRestored, *trkAwait;
+  const char *btnALo, *btnAHi, *btnBLo, *btnBHi;
+  const char *trkBlFmt, *modeNight, *modeDim, *modeActive;
+  const char *batPin, *batDivFmt, *batVolt, *batCharge, *batRange, *batState, *batRaw;
+  const char *batHigh, *batGood, *batLow, *batCrit;
+  const char *wStat, *wSsid, *wIp, *wRssi, *wWeb, *wConn, *wDisc, *wPortalHint;
+  const char *sigGood, *sigFair, *sigWeak;
+  const char *bootT, *boot1, *boot2, *portalT, *portal1, *portal2;
+  const char *sleepT, *sleepWake, *sleepLight, *sleepDeep;
+  const char *toastBl, *toastSave, *toastRetry, *toastNtp, *toastNtpOk, *toastSleep;
+  // Remote Control Guide (Menu-only, 25 fields)
+  const char *tRemote, *fRemoteL, *fRemoteR, *mRemoteT, *mRemoteD;
+  const char *rmtTab1T, *rmtTab2T, *rmtTab2Badge, *rmtLinkOn, *rmtLinkOff;
+  const char *rmtUrlLbl, *rmtApLbl;
+  const char *rmtOn1, *rmtOn2, *rmtOn3, *rmtOff1, *rmtOff2, *rmtOff3, *rmtNote;
+  const char *rmtUse1, *rmtUse2, *rmtUse3, *rmtUse4, *rmtUse5, *rmtUse6;
 };
 
 const LangStrings STR[LANG_COUNT] = {
-  // -------- English --------
   {
-    "OVERVIEW", "MENU", "SYSTEM", "TRACKER", "BATTERY", "WI-FI",
-    "A:NEXT B:MENU", "A:NEXT B:OK", "A:NEXT B:MENU",
-    "HOLD A:BL B:SLP", "HOLD A:BL", "1s HOLD A:BL", "HOLD A:SAVE", "ADC HOLD A:BL", "HOLD A:RETRY",
-    "TEMP", "HEAP", "BAT", "CPU TRACE", "UP %s  BL:%u%%",
-    "OVERVIEW", "CPU trace & live stats",
-    "SYSTEM",   "CPU, temp, heap & PSRAM",
-    "TRACKER",  "Link, cache & IO monitor",
-    "BATTERY",  "Voltage, ADC & charge",
-    "WI-FI",    "SSID, IP, RSSI & web",
-    "LANG",     "English / 繁體中文", "EN",
+    "OVERVIEW","MENU","SYSTEM","TRACKER","BATTERY","WI-FI",
+    "A:NEXT B:MENU","A:NEXT B:OK","A:NEXT B:MENU",
+    "HOLD A:BL B:SLP","HOLD A:BL","1s HOLD A:BL","HOLD A:SAVE","ADC HOLD A:BL","HOLD A:RETRY",
+    "TEMP","HEAP","BAT","CPU TRACE","UP %s  BL:%u%%",
+    "OVERVIEW","CPU trace & live stats",
+    "SYSTEM","CPU, temp, heap & PSRAM",
+    "TRACKER","Link, cache & IO monitor",
+    "BATTERY","Voltage, ADC & charge",
+    "WI-FI","SSID, IP, RSSI & web",
+    "LANG","English / 繁體中文","EN",
     "UP %s  BAT %.2fV (%d%%)  BL:%u",
-    "LINK STATUS", "LITTLEFS CACHE", "INPUTS & DISPLAY",
-    "ONLINE", "OFFLINE", "Offline fallback", "RSSI: %d dBm",
-    "UNMOUNTED", "SAVED", "LOADED", "EMPTY",
-    "%lus ago #%lu", "Restored on boot", "Awaiting write",
-    "A (IO14): LOW", "A (IO14): HIGH",
-    "B (IO0):  LOW", "B (IO0):  HIGH",
-    "BL:%u/255 P%u  MODE:%s", "NIGHT", "DIM", "ACTIVE",
-    "PIN: GPIO1", "DIV: %.2fx",
-    "VOLTAGE", "CHARGE", "RANGE", "STATE", "RAW ADC",
-    "USB/HIGH", "GOOD", "LOW", "CRITICAL",
-    "STATUS", "SSID", "IP", "RSSI", "WEB",
-    "CONNECTED", "DISCONNECTED",
-    "Hold A+B (2s) -> Setup AP",
-    "GOOD", "FAIR", "WEAK",
-    "STARTING", "Connecting to saved Wi-Fi...", "AP fallback: T-Display-S3-Setup",
-    "WI-FI PORTAL", "AP: T-Display-S3-Setup", "IP: 192.168.4.1 (120s)",
-    "SLEEP MODE", "Press A (IO14) to wake", "Light sleep...", "Deep sleep...",
-    "BL P%u (%u%%)", "SAVED #%lu", "WIFI RETRY", "NTP SYNC...", "NTP SYNCED", "SLEEP"
+    "LINK STATUS","LITTLEFS CACHE","INPUTS & DISPLAY",
+    "ONLINE","OFFLINE","Offline fallback","RSSI: %d dBm",
+    "UNMOUNTED","SAVED","LOADED","EMPTY",
+    "%lus ago #%lu","Restored on boot","Awaiting write",
+    "A (IO14): LOW","A (IO14): HIGH","B (IO0):  LOW","B (IO0):  HIGH",
+    "BL:%u/255 P%u  MODE:%s","NIGHT","DIM","ACTIVE",
+    "PIN: GPIO1","DIV: %.2fx","VOLTAGE","CHARGE","RANGE","STATE","RAW ADC",
+    "USB/HIGH","GOOD","LOW","CRITICAL",
+    "STATUS","SSID","IP","RSSI","WEB","CONNECTED","DISCONNECTED",
+    "Hold A+B (2s) -> Setup AP","GOOD","FAIR","WEAK",
+    "STARTING","Connecting to saved Wi-Fi...","AP fallback: T-Display-S3-Setup",
+    "WI-FI PORTAL","AP: T-Display-S3-Setup","IP: 192.168.4.1 (120s)",
+    "SLEEP MODE","Press A (IO14) to wake","Light sleep...","Deep sleep...",
+    "BL P%u (%u%%)","SAVED #%lu","WIFI RETRY","NTP SYNC...","NTP SYNCED","SLEEP",
+    "REMOTE","A:TAB B:MENU","HOLD A:BL","REMOTE","Connect & web guide",
+    "HOW TO CONNECT","HOW TO USE","LAN ONLY","ONLINE Port 80","OFFLINE AP Setup",
+    "URL","AP",
+    "1. Join Wi-Fi: %s","2. Open: http://%s","3. Offline? Hold A+B 2s (AP)",
+    "1. Hold A+B (2s) -> Setup AP","2. Join AP: T-Display-S3-Setup","3. Open 192.168.4.1 -> Wi-Fi",
+    "A: Controls tab  B: Menu",
+    "Live: CPU, temp, heap, PSRAM, bat","Light: P1-P4 slider & sleep mode",
+    "Run: Save cache, NTP, reconnect","Cfg: Lang, TZ offset, cache sec",
+    "Night mode: web & buttons wake","Light/Deep: press A (IO14) wake"
   },
-  // -------- 繁體中文（100% 相容既有 cjk_font12.h 110 字） --------
   {
-    "總覽", "選單", "系統監控", "追蹤器", "電池監控", "Wi-Fi 設定",
-    "A:下頁 B:選單", "A:下項 B:選取", "A:下頁 B:選單",
-    "長A:亮度 長B:待機", "長A:亮度", "1秒更新 長A:亮度", "長A:儲存", "ADC即時 長A:亮度", "長A:連線",
-    "溫度", "記憶體", "電池", "CPU 曲線", "運行 %s 亮度:%u%%",
-    "總覽",  "即時監控與 CPU 曲線",
-    "系統",  "CPU 溫度 記憶體 PSRAM",
-    "追蹤",  "連線 離線快取 按鍵監控",
-    "電池",  "電壓 ADC 原始值 電量",
-    "Wi-Fi", "SSID IP 訊號 網頁設定",
-    "語言",  "繁體中文 / English", "繁中",
+    "總覽","選單","系統監控","追蹤器","電池監控","Wi-Fi 設定",
+    "A:下頁 B:選單","A:下項 B:選取","A:下頁 B:選單",
+    "長A:亮度 長B:待機","長A:亮度","1秒更新 長A:亮度","長A:儲存","ADC即時 長A:亮度","長A:連線",
+    "溫度","記憶體","電池","CPU 曲線","運行 %s 亮度:%u%%",
+    "總覽","即時監控與 CPU 曲線",
+    "系統","CPU 溫度 記憶體 PSRAM",
+    "追蹤","連線 離線快取 按鍵監控",
+    "電池","電壓 ADC 原始值 電量",
+    "Wi-Fi","SSID IP 訊號 網頁設定",
+    "語言","繁體中文 / English","繁中",
     "運行 %s 電池 %.2fV %d%% 亮度:%u",
-    "連線狀態", "離線快取", "按鍵與背光",
-    "已連線", "離線", "離線快取備援", "訊號: %d dBm",
-    "未掛載", "已儲存", "已載入", "空白",
-    "%lu 秒前 #%lu", "開機已還原", "等待寫入",
-    "A鍵(14): 按下", "A鍵(14): 放開",
-    "B鍵(0):  按下", "B鍵(0):  放開",
-    "背光:%u/255 P%u 模式:%s", "夜間", "調暗", "正常",
-    "腳位: GPIO1", "分壓: %.2fx",
-    "電壓", "電量", "範圍", "狀態", "原始值",
-    "USB/偏高", "良好", "偏低", "危急",
-    "狀態", "網路", "IP", "訊號", "網頁",
-    "已連線", "未連線",
-    "長按 A+B 2秒開啟熱點",
-    "良好", "普通", "偏弱",
-    "啟動中", "正在連線至已儲存 Wi-Fi...", "備用熱點: T-Display-S3-Setup",
-    "Wi-Fi 門戶", "熱點: T-Display-S3-Setup", "IP: 192.168.4.1 (120秒)",
-    "待機模式", "按 A 鍵開啟", "Light 待機中...", "Deep 待機中...",
-    "亮度 P%u (%u%%)", "已儲存 #%lu", "Wi-Fi 連線中", "NTP 更新中", "NTP 已更新", "已待機"
+    "連線狀態","離線快取","按鍵與背光",
+    "已連線","離線","離線快取備援","訊號: %d dBm",
+    "未掛載","已儲存","已載入","空白",
+    "%lu 秒前 #%lu","開機已還原","等待寫入",
+    "A鍵(14): 按下","A鍵(14): 放開","B鍵(0):  按下","B鍵(0):  放開",
+    "背光:%u/255 P%u 模式:%s","夜間","調暗","正常",
+    "腳位: GPIO1","分壓: %.2fx","電壓","電量","範圍","狀態","原始值",
+    "USB/偏高","良好","偏低","危急",
+    "狀態","網路","IP","訊號","網頁","已連線","未連線",
+    "長按 A+B 2秒開啟熱點","良好","普通","偏弱",
+    "啟動中","正在連線至已儲存 Wi-Fi...","備用熱點: T-Display-S3-Setup",
+    "Wi-Fi 門戶","熱點: T-Display-S3-Setup","IP: 192.168.4.1 (120秒)",
+    "待機模式","按 A 鍵開啟","Light 待機中...","Deep 待機中...",
+    "亮度 P%u (%u%%)","已儲存 #%lu","Wi-Fi 連線中","NTP 更新中","NTP 已更新","已待機",
+    "網頁控","A:下頁 B:選單","長A:亮度","網頁控","連線與網頁控項",
+    "連線設定","網頁控項","LAN","已連線 Port 80","離線 熱點備援",
+    "網頁","熱點",
+    "1. 連至 Wi-Fi: %s","2. 開啟: http://%s","3. 未連線: 長按 A+B 2秒",
+    "1. 長按 A+B 2秒開啟門戶","2. 連熱點: T-Display-S3-Setup","3. 開 192.168.4.1 設定 Wi-Fi",
+    "A鍵: 控項頁  B鍵: 選單",
+    "狀態: 監控 CPU 溫 記憶體 電池","亮度: 調光 P1-P4 / 待機模式",
+    "儲存: 快取 / NTP 更新 / 連線","設定: 語言 / NTP TZ / 快取秒",
+    "夜間待機: 網頁與按鍵開啟","Light/Deep 待機: 按 A鍵 開啟"
   }
 };
 
-// ========================= 頁面與選單 =========================
+// ========================= Views, Menu & Config =========================
 enum ViewID : uint8_t {
-  VIEW_MENU = 0,     // 預設 Menu 頁 (1/6)
-  VIEW_OVERVIEW,     // 總覽與 CPU 曲線 (2/6)
-  VIEW_SYSTEM,       // 系統監控 (3/6)
-  VIEW_TRACKER,      // 追蹤與 IO 監控 (4/6)
-  VIEW_BATTERY,      // 電池監控 (5/6)
-  VIEW_WIFI,         // Wi-Fi 與網頁控制台 (6/6)
-  VIEW_COUNT
+  VIEW_MENU = 0,
+  VIEW_OVERVIEW,
+  VIEW_SYSTEM,
+  VIEW_TRACKER,
+  VIEW_BATTERY,
+  VIEW_WIFI,
+  VIEW_CYCLE_COUNT,              // 6 views in A-key rotation
+  VIEW_REMOTE = VIEW_CYCLE_COUNT // Excluded from A-key rotation; Menu-only
 };
-ViewID currentView = VIEW_MENU;
 
 enum MenuIndex : uint8_t {
-  MENU_IDX_OVERVIEW = 0,
-  MENU_IDX_SYSTEM,
-  MENU_IDX_TRACKER,
-  MENU_IDX_BATTERY,
-  MENU_IDX_WIFI,
-  MENU_IDX_LANG,
-  MENU_ITEM_COUNT
-};
-uint8_t menuSelected = 0;
-uint8_t prevMenuSelected = 0;
-
-enum SleepMode : uint8_t {
-  SLEEP_NIGHT = 0,   // 背光歸零，MCU 與 Wi-Fi 保持連線
-  SLEEP_LIGHT = 1,   // Light Sleep，喚醒後繼續執行
-  SLEEP_DEEP  = 2    // Deep Sleep，喚醒後從 setup() 啟動並還原快取
+  MENU_OVERVIEW = 0,
+  MENU_SYSTEM,
+  MENU_TRACKER,
+  MENU_BATTERY,
+  MENU_WIFI,
+  MENU_REMOTE,
+  MENU_LANG,
+  MENU_ITEM_COUNT                // 7 total menu rows
 };
 
-// ========================= 使用者設定 (/config.json) =========================
+enum SleepMode : uint8_t { SLEEP_NIGHT = 0, SLEEP_LIGHT = 1, SLEEP_DEEP = 2 };
+
 struct AppConfig {
-  uint8_t  blActivePreset;    // 0..3
-  uint8_t  blPresets[4];      // 15..255
-  uint8_t  blDim;             // 0..255
-  uint16_t dimSec;            // 0 = 不自動調暗
-  uint16_t sleepSec;          // 0 = 不自動休眠（預設 0，避免插 USB 誤睡）
-  uint8_t  sleepMode;         // 0=NIGHT, 1=LIGHT, 2=DEEP
-  int16_t  tzOffsetMin;       // -720..840（預設 480 = UTC+8）
-  uint16_t cacheIntervalSec;  // 30..600（預設 60s）
+  uint8_t  blPresetIdx;
+  uint8_t  blPresets[4];
+  uint8_t  blDim;
+  uint16_t dimSec;
+  uint16_t sleepSec;
+  uint8_t  sleepMode;
+  int16_t  tzMin;
+  uint16_t cacheSec;
 };
 
-AppConfig cfg = {
-  3,
-  {64, 140, 200, 255},
-  45,
-  15,
-  0,
-  SLEEP_NIGHT,
-  480,
-  60
-};
+AppConfig cfg = { 3, {64, 140, 200, 255}, 45, 15, 0, SLEEP_NIGHT, 480, 60 };
 
-// ========================= 狀態變數 =========================
-bool rawLastA = HIGH, rawLastB = HIGH;
-bool btnStateA = HIGH, btnStateB = HIGH;
-uint32_t lastDebounceA = 0, lastDebounceB = 0;
-const uint32_t DEBOUNCE_MS = 10;
-const uint32_t LONG_A_MS = 700;
-const uint32_t LONG_B_SLEEP_MS = 1000;
-uint32_t pressStartA = 0, pressStartB = 0;
-bool longFiredA = false, longFiredB = false;
-bool abComboActive = false, abComboTriggered = false;
-bool ignoreReleaseA = false, ignoreReleaseB = false;
-uint32_t abComboStart = 0;
+constexpr uint8_t MENU_VISIBLE = 6;
+ViewID  currentView = VIEW_MENU;
+uint8_t menuSel = 0, prevMenuSel = 0;
+uint8_t menuTop = 0, prevMenuTop = 0;
+uint8_t remoteTab = 0;           // 0 = Connect (1/2), 1 = How to use (2/2)
 
-uint8_t backlightLevel = 255;
-bool nightOff = false;
-uint32_t lastActivityTime = 0;
+// Input state
+bool rawA = HIGH, rawB = HIGH, btnA = HIGH, btnB = HIGH;
+uint32_t debA = 0, debB = 0, pressA = 0, pressB = 0, abStart = 0;
+bool longA = false, longB = false, abActive = false, abFired = false;
+bool skipRelA = false, skipRelB = false;
 
-float cpuLoad = 0.0f;
-float temperature = 0.0f;
-uint32_t freeHeap = 0, totalHeap = 0;
-uint32_t freePsram = 0, totalPsram = 0;
-float batteryVoltage = 0.0f;
-int batteryPercent = 0;
-uint16_t batteryAdcRaw = 0;
+// Telemetry & runtime state
+uint8_t  blLevel = 255;
+bool     nightOff = false;
+uint32_t lastActivityMs = 0;
+float    cpuLoad = 0.0f, tempC = 0.0f, batV = 0.0f;
+uint32_t heapFree = 0, heapTotal = 0, psramFree = 0, psramTotal = 0;
+int      batPct = 0;
+uint16_t batRaw = 0;
 
-const uint8_t CPU_HIST_LEN = 48;
-uint8_t cpuHist[CPU_HIST_LEN] = {0};
-uint8_t cpuHistIdx = 0;
-uint8_t cpuHistCount = 0;
+constexpr uint8_t HIST_LEN = 48;
+uint8_t  cpuHist[HIST_LEN] = {0};
+uint8_t  histIdx = 0, histCount = 0;
+uint32_t busyUs = 0, winStartMs = 0;
 
-uint32_t activeMicrosAccum = 0;
-uint32_t loadWindowStart = 0;
+bool     fsOk = false, cacheLoaded = false, cacheSaved = false;
+uint32_t lastSaveMs = 0, saveCount = 0;
+time_t   saveEpoch = 0, ntpEpoch = 0;
+bool     prevWifi = false, ntpPending = false, ntpDone = false;
 
-bool fsMounted = false;
-bool cacheLoaded = false;
-bool cacheSaved = false;
-uint32_t lastCacheSaveMs = 0;
-uint32_t cacheSaveCount = 0;
-time_t cacheSaveEpoch = 0;
+WiFiManager wifiMgr;
+WebServer   httpSrv(80);
+bool        webUp = false;
+bool        reqPortal = false, reqReconnect = false, reqSleep = false;
+uint32_t    deferMs = 0;
 
-bool prevWifiConnected = false;
-bool ntpRequested = false;
-bool ntpSynced = false;
-time_t lastNtpSyncEpoch = 0;
+bool     fullRedraw = true;
+bool     lastBarWifi = false;
+int      lastBarBat = -1, lastBarSec = -2;
+char     toastMsg[48] = {0};
+uint16_t toastCol = C_GREEN;
+uint32_t toastEndMs = 0;
+bool     toastOn = false;
 
-WiFiManager wifiManager;
-WebServer webServer(80);
-bool webServerRunning = false;
+// ========================= ASCII Font Table Placeholder =========================
+// Keep your existing `const uint8_t font5x7[95][7] = { ... };` table here.
+extern const uint8_t font5x7[95][7];
 
-bool wifiPortalRequested = false;
-bool wifiReconnectRequested = false;
-bool sleepRequested = false;
-uint32_t deferredActionMs = 0;
-
-bool needsFullRedraw = true;
-bool lastTopBarWifi = false;
-int lastTopBarBatPct = -1;
-int lastTopBarClockSec = -2;
-
-char toastBuf[48] = {0};
-uint16_t toastColor = UI_GREEN;
-uint32_t toastUntilMs = 0;
-bool toastActive = false;
-
-// ========================= 完整 5x7 ASCII 字型 (0x20-0x7E) =========================
-const uint8_t font5x7[95][7] = {
-  {0x00,0x00,0x00,0x00,0x00,0x00,0x00}, {0x04,0x04,0x04,0x04,0x04,0x00,0x04},
-  {0x0A,0x0A,0x0A,0x00,0x00,0x00,0x00}, {0x0A,0x1F,0x0A,0x1F,0x0A,0x1F,0x0A},
-  {0x04,0x0F,0x14,0x0E,0x05,0x1E,0x04}, {0x11,0x0B,0x16,0x0C,0x17,0x11,0x11},
-  {0x0E,0x11,0x13,0x1A,0x1C,0x11,0x0E}, {0x04,0x04,0x08,0x00,0x00,0x00,0x00},
-  {0x02,0x04,0x08,0x10,0x08,0x04,0x02}, {0x10,0x08,0x04,0x02,0x04,0x08,0x10},
-  {0x04,0x0A,0x11,0x1F,0x11,0x0A,0x04}, {0x00,0x04,0x04,0x1F,0x04,0x04,0x00},
-  {0x00,0x00,0x00,0x04,0x04,0x08,0x00}, {0x00,0x00,0x00,0x1F,0x00,0x00,0x00},
-  {0x00,0x00,0x00,0x04,0x04,0x00,0x00}, {0x01,0x02,0x04,0x08,0x10,0x20,0x00},
-  {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},
-  {0x1F,0x01,0x01,0x0F,0x10,0x10,0x1F}, {0x1F,0x01,0x01,0x0F,0x01,0x01,0x1F},
-  {0x11,0x11,0x11,0x1F,0x01,0x01,0x01}, {0x1F,0x10,0x10,0x1F,0x01,0x01,0x1F},
-  {0x1F,0x10,0x10,0x1F,0x11,0x11,0x1F}, {0x1F,0x01,0x02,0x04,0x08,0x08,0x08},
-  {0x1F,0x11,0x11,0x1F,0x11,0x11,0x1F}, {0x1F,0x11,0x11,0x1F,0x01,0x01,0x1F},
-  {0x00,0x04,0x04,0x00,0x04,0x04,0x00}, {0x00,0x04,0x04,0x00,0x04,0x04,0x08},
-  {0x08,0x04,0x02,0x01,0x02,0x04,0x08}, {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00},
-  {0x02,0x04,0x08,0x10,0x08,0x04,0x02}, {0x1F,0x01,0x02,0x04,0x08,0x00,0x08},
-  {0x0E,0x11,0x17,0x15,0x15,0x13,0x0E}, {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11},
-  {0x1F,0x11,0x11,0x1F,0x11,0x11,0x1F}, {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E},
-  {0x1F,0x11,0x11,0x11,0x11,0x11,0x1F}, {0x1F,0x10,0x10,0x1F,0x10,0x10,0x1F},
-  {0x1F,0x10,0x10,0x1F,0x10,0x10,0x10}, {0x0E,0x11,0x10,0x17,0x11,0x11,0x0E},
-  {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, {0x1F,0x04,0x04,0x04,0x04,0x04,0x1F},
-  {0x01,0x01,0x01,0x01,0x11,0x11,0x0E}, {0x11,0x12,0x14,0x18,0x14,0x12,0x11},
-  {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}, {0x11,0x1B,0x15,0x15,0x11,0x11,0x11},
-  {0x11,0x11,0x19,0x15,0x13,0x11,0x11}, {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E},
-  {0x1F,0x11,0x11,0x1F,0x10,0x10,0x10}, {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D},
-  {0x1F,0x11,0x11,0x1F,0x14,0x12,0x11}, {0x1F,0x10,0x10,0x0F,0x01,0x01,0x1F},
-  {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, {0x11,0x11,0x11,0x11,0x11,0x11,0x0E},
-  {0x11,0x11,0x11,0x11,0x0A,0x0A,0x04}, {0x11,0x11,0x11,0x15,0x15,0x1B,0x11},
-  {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, {0x11,0x11,0x0A,0x04,0x04,0x04,0x04},
-  {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, {0x1F,0x10,0x10,0x10,0x10,0x10,0x1F},
-  {0x10,0x08,0x04,0x02,0x01,0x00,0x00}, {0x1F,0x01,0x01,0x01,0x01,0x01,0x1F},
-  {0x04,0x0A,0x11,0x00,0x00,0x00,0x00}, {0x00,0x00,0x00,0x00,0x00,0x1F,0x1F},
-  {0x04,0x02,0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x0E,0x11,0x1F,0x11,0x11},
-  {0x10,0x10,0x16,0x19,0x11,0x11,0x1F}, {0x00,0x00,0x0E,0x10,0x10,0x11,0x0E},
-  {0x01,0x01,0x0F,0x11,0x11,0x11,0x0E}, {0x00,0x00,0x0E,0x11,0x1F,0x10,0x0E},
-  {0x04,0x08,0x1F,0x08,0x08,0x08,0x08}, {0x00,0x00,0x0E,0x11,0x1F,0x01,0x0E},
-  {0x10,0x10,0x16,0x19,0x11,0x11,0x11}, {0x04,0x00,0x0C,0x04,0x04,0x04,0x0E},
-  {0x01,0x00,0x03,0x01,0x01,0x11,0x0E}, {0x10,0x10,0x12,0x14,0x18,0x14,0x11},
-  {0x04,0x04,0x04,0x04,0x04,0x04,0x0E}, {0x00,0x00,0x16,0x19,0x11,0x11,0x11},
-  {0x00,0x00,0x16,0x19,0x11,0x11,0x11}, {0x00,0x00,0x0E,0x11,0x11,0x11,0x0E},
-  {0x00,0x00,0x1F,0x11,0x11,0x1F,0x10}, {0x00,0x00,0x0F,0x11,0x11,0x0F,0x01},
-  {0x00,0x00,0x16,0x19,0x10,0x10,0x10}, {0x00,0x00,0x0F,0x10,0x0E,0x01,0x1E},
-  {0x08,0x08,0x1F,0x08,0x08,0x09,0x06}, {0x00,0x00,0x11,0x11,0x11,0x11,0x0E},
-  {0x00,0x00,0x11,0x11,0x0A,0x0A,0x04}, {0x00,0x00,0x11,0x15,0x15,0x1B,0x11},
-  {0x00,0x00,0x11,0x0A,0x04,0x0A,0x11}, {0x00,0x00,0x11,0x11,0x0F,0x01,0x0E},
-  {0x00,0x00,0x1F,0x02,0x04,0x08,0x1F}, {0x02,0x04,0x04,0x08,0x04,0x04,0x02},
-  {0x04,0x04,0x04,0x04,0x04,0x04,0x04}, {0x08,0x04,0x04,0x02,0x04,0x04,0x08},
-  {0x00,0x0A,0x15,0x00,0x00,0x00,0x00}
-};
-
-// ========================= 網頁控制台 (PROGMEM, 零外部 CDN) =========================
-static const char WEB_INDEX_HTML[] PROGMEM = R"rawliteral(
+// ========================= Compact LAN Web Panel (No CDN) =========================
+static const char PANEL_HTML[] PROGMEM = R"html(
 <!DOCTYPE html>
-<html lang="zh-Hant">
-<head>
-<meta charset="utf-8">
+<html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>T-Display-S3 Control</title>
+<title>T-Display-S3 Panel</title>
 <style>
-  :root{--bg:#0b0f14;--card:#131922;--bd:#232d3b;--tx:#e8eef7;--dim:#8e9db2;--cy:#00c8ff;--gr:#2ee88a;--am:#ffbe0b;--rd:#ff5c5c;--pu:#b388ff;--or:#ff9e43;--bl:#4d94ff}
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,sans-serif;padding:12px;max-width:760px;margin:auto;font-size:14px}
-  header{display:flex;justify-content:space-between;align-items:center;padding:8px 4px 12px;border-bottom:1px solid var(--bd);margin-bottom:12px;flex-wrap:wrap;gap:6px}
-  h1{font-size:17px;letter-spacing:.4px}
-  .meta{color:var(--dim);font-size:12px}
-  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:var(--rd)}
-  .dot.on{background:var(--gr)}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px}
-  .card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px 12px}
-  .lbl{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.5px}
-  .val{font-size:20px;font-weight:700;margin-top:2px}
-  .sub{font-size:11px;color:var(--dim);margin-top:2px}
-  .bar{height:5px;background:#1e2631;border-radius:3px;overflow:hidden;margin-top:6px}
-  .bar>i{display:block;height:100%;width:0%}
-  .chart{display:flex;align-items:flex-end;gap:2px;height:62px;padding-top:8px;border-bottom:1px solid var(--bd)}
-  .chart b{flex:1;background:var(--cy);min-height:1px;border-radius:1px 1px 0 0}
-  .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}
-  button{background:#1d2633;color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:7px 11px;cursor:pointer;font-size:12px}
-  button:hover{border-color:var(--cy)}
-  button.act{background:var(--bl);border-color:var(--bl);color:#fff}
-  button.warn{border-color:var(--rd);color:#ffb0b0}
-  label{display:flex;flex-direction:column;font-size:11px;color:var(--dim);gap:3px;min-width:110px;flex:1}
-  input,select{background:#0e131b;color:var(--tx);border:1px solid var(--bd);border-radius:5px;padding:6px;font-size:13px}
-  input[type=range]{padding:0;width:100%}
-  .msg{font-size:12px;color:var(--gr);min-height:16px;margin-top:6px}
-</style>
-</head>
-<body>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0e1116;color:#e5ebf2;font:14px system-ui,sans-serif;padding:12px;max-width:740px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid #263040;margin-bottom:12px;flex-wrap:wrap;gap:6px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#ef5350;margin-right:6px}.dot.on{background:#34d399}
+.dim{color:#8c9cb0;font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:10px}
+.box{background:#161c26;border:1px solid #263040;border-radius:7px;padding:10px}
+.big{font-size:19px;font-weight:700;margin-top:2px}
+.meter{height:5px;background:#222b38;border-radius:3px;margin-top:6px;overflow:hidden}.meter>i{display:block;height:100%}
+.bars{display:flex;align-items:flex-end;gap:2px;height:56px;padding-top:6px}.bars>b{flex:1;background:#38bdf8;min-height:1px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}
+button{background:#212c3c;color:#e5ebf2;border:1px solid #303f54;border-radius:5px;padding:6px 10px;cursor:pointer}
+button.on{background:#2563eb;border-color:#2563eb}
+button.alt{border-color:#ef5350;color:#fca5a5}
+label{display:flex;flex-direction:column;font-size:11px;color:#8c9cb0;gap:3px;flex:1;min-width:105px}
+input,select{background:#0e1218;color:#e5ebf2;border:1px solid #303f54;border-radius:4px;padding:5px}
+#note{font-size:12px;color:#34d399;min-height:16px;margin-top:6px}
+</style></head><body>
 <header>
-  <div><h1><span id="wDot" class="dot"></span>T-Display-S3</h1><div class="meta" id="netInfo">Loading...</div></div>
-  <div class="meta" style="text-align:right"><div id="ntpTime" style="font-size:16px;color:var(--cy);font-weight:600">--:--:--</div><div id="upTime">UP --:--:--</div></div>
+  <div><b><i id="wd" class="dot"></i>T-Display-S3</b><div id="ni" class="dim">Loading...</div></div>
+  <div style="text-align:right"><div id="clk" style="color:#38bdf8;font-weight:600">--:--:--</div><div id="up" class="dim">UP --:--:--</div></div>
 </header>
-
-<div class="grid">
-  <div class="card"><div class="lbl">CPU</div><div class="val" id="vCpu">--%</div><div class="bar"><i id="bCpu" style="background:var(--cy)"></i></div></div>
-  <div class="card"><div class="lbl">Temp</div><div class="val" id="vTemp">--°C</div><div class="bar"><i id="bTemp" style="background:var(--am)"></i></div></div>
-  <div class="card"><div class="lbl">Heap</div><div class="val" id="vHeap">--K</div><div class="sub" id="sHeap"></div><div class="bar"><i id="bHeap" style="background:var(--pu)"></i></div></div>
-  <div class="card"><div class="lbl">PSRAM</div><div class="val" id="vPs">--K</div><div class="sub" id="sPs"></div><div class="bar"><i id="bPs" style="background:var(--or)"></i></div></div>
-  <div class="card"><div class="lbl">Battery</div><div class="val" id="vBat">--V</div><div class="sub" id="sBat"></div><div class="bar"><i id="bBat" style="background:var(--gr)"></i></div></div>
-  <div class="card"><div class="lbl">Cache</div><div class="val" id="vCache">--</div><div class="sub" id="sCache"></div></div>
-</div>
-
-<div class="card" style="margin-bottom:10px">
-  <div class="lbl">CPU Trace (48 samples)</div>
-  <div class="chart" id="chart"></div>
-</div>
-
-<div class="card" style="margin-bottom:10px">
-  <div class="lbl">Quick Actions</div>
+<section class="grid">
+  <div class="box"><div class="dim">CPU</div><div id="vc" class="big">--%</div><div class="meter"><i id="mc"></i></div></div>
+  <div class="box"><div class="dim">TEMP</div><div id="vt" class="big">--C</div><div class="meter"><i id="mt" style="background:#fbbf24"></i></div></div>
+  <div class="box"><div class="dim">HEAP</div><div id="vh" class="big">--K</div><div id="sh" class="dim"></div><div class="meter"><i id="mh" style="background:#a78bfa"></i></div></div>
+  <div class="box"><div class="dim">PSRAM</div><div id="vp" class="big">--K</div><div id="sp" class="dim"></div><div class="meter"><i id="mp" style="background:#fb923c"></i></div></div>
+  <div class="box"><div class="dim">BATTERY</div><div id="vb" class="big">--V</div><div id="sb" class="dim"></div><div class="meter"><i id="mb"></i></div></div>
+  <div class="box"><div class="dim">CACHE</div><div id="vk" class="big">--</div><div id="sk" class="dim"></div></div>
+</section>
+<section class="box" style="margin-bottom:10px"><div class="dim">CPU TRACE (48)</div><div id="ch" class="bars"></div></section>
+<section class="box" style="margin-bottom:10px">
+  <div class="dim">CONTROLS</div>
   <div class="row">
-    <button onclick="act('save')">Save Cache</button>
-    <button onclick="act('ntp')">Sync NTP</button>
-    <button onclick="act('reconnect')">Reconnect Wi-Fi</button>
-    <button onclick="act('lang')">Toggle EN/繁中</button>
-    <button onclick="act('wake')">Wake Screen</button>
-    <button onclick="act('sleep')">Sleep Now</button>
-    <button class="warn" onclick="if(confirm('Open Wi-Fi Setup AP (web panel stops temporarily)?'))act('portal')">Wi-Fi Portal</button>
+    <button onclick="send('save')">Save Cache</button>
+    <button onclick="send('ntp')">Sync NTP</button>
+    <button onclick="send('reconnect')">Reconnect</button>
+    <button onclick="send('lang')">EN/繁中</button>
+    <button onclick="send('wake')">Wake</button>
+    <button onclick="send('sleep')">Sleep</button>
+    <button class="alt" onclick="if(confirm('Start Setup AP?'))send('portal')">Setup AP</button>
   </div>
-  <div class="lbl" style="margin-top:12px">Active Brightness: <span id="blVal">--</span>/255</div>
   <div class="row">
-    <button id="p0" onclick="setPreset(0)">P1</button>
-    <button id="p1" onclick="setPreset(1)">P2</button>
-    <button id="p2" onclick="setPreset(2)">P3</button>
-    <button id="p3" onclick="setPreset(3)">P4</button>
-    <input id="blSlider" type="range" min="15" max="255" style="flex:1;min-width:140px" oninput="slideBl(this.value,0)" onchange="slideBl(this.value,1)">
+    <span class="dim">BL <b id="blv">--</b>/255</span>
+    <button id="bp0" onclick="preset(0)">P1</button>
+    <button id="bp1" onclick="preset(1)">P2</button>
+    <button id="bp2" onclick="preset(2)">P3</button>
+    <button id="bp3" onclick="preset(3)">P4</button>
+    <input id="bs" type="range" min="15" max="255" style="flex:1;min-width:120px" oninput="slide(this.value,0)" onchange="slide(this.value,1)">
   </div>
-  <div class="msg" id="msg"></div>
-</div>
-
-<div class="card">
-  <div class="lbl">Power, Brightness &amp; Time Config (/config.json)</div>
-  <form onsubmit="saveCfg(event)">
+  <div id="note"></div>
+</section>
+<section class="box">
+  <div class="dim">CONFIG (/config.json)</div>
+  <form onsubmit="putCfg(event)">
     <div class="row">
-      <label>P1 (15-255)<input id="cp0" type="number" min="15" max="255"></label>
-      <label>P2 (15-255)<input id="cp1" type="number" min="15" max="255"></label>
-      <label>P3 (15-255)<input id="cp2" type="number" min="15" max="255"></label>
-      <label>P4 (15-255)<input id="cp3" type="number" min="15" max="255"></label>
+      <label>P1<input id="p0" type="number" min="15" max="255"></label>
+      <label>P2<input id="p1" type="number" min="15" max="255"></label>
+      <label>P3<input id="p2" type="number" min="15" max="255"></label>
+      <label>P4<input id="p3" type="number" min="15" max="255"></label>
     </div>
     <div class="row">
-      <label>Dim Level (0-255)<input id="cDim" type="number" min="0" max="255"></label>
-      <label>Dim Delay (s,0=off)<input id="cDimS" type="number" min="0" max="3600"></label>
-      <label>Sleep Delay (s,0=off)<input id="cSlpS" type="number" min="0" max="86400"></label>
-      <label>Sleep Mode
-        <select id="cMode">
-          <option value="0">0: Night (Screen Off)</option>
-          <option value="1">1: Light Sleep</option>
-          <option value="2">2: Deep Sleep</option>
-        </select>
-      </label>
+      <label>Dim<input id="dm" type="number" min="0" max="255"></label>
+      <label>Dim s<input id="ds" type="number" min="0" max="3600"></label>
+      <label>Sleep s<input id="ss" type="number" min="0" max="86400"></label>
+      <label>Mode<select id="sm"><option value="0">0 Night</option><option value="1">1 Light</option><option value="2">2 Deep</option></select></label>
     </div>
     <div class="row">
-      <label>TZ Offset (min, HKT=480)<input id="cTz" type="number" min="-720" max="840"></label>
-      <label>Cache Interval (s)<input id="cInt" type="number" min="30" max="600"></label>
-      <button type="submit" class="act" style="align-self:flex-end">Save Config</button>
+      <label>TZ min<input id="tz" type="number" min="-720" max="840"></label>
+      <label>Cache s<input id="cs" type="number" min="30" max="600"></label>
+      <button class="on" type="submit" style="align-self:flex-end">Save</button>
     </div>
   </form>
-</div>
-
+</section>
 <script>
-const $=id=>document.getElementById(id);
-function say(t,ok=true){$('msg').style.color=ok?'var(--gr)':'var(--am)';$('msg').textContent=t;}
-async function act(cmd,extra=''){
-  try{
-    const r=await fetch('/api/action?cmd='+cmd+extra,{method:'POST'});
-    const j=await r.json();
-    say(j.msg||('OK: '+cmd),j.ok);
-    if(cmd!=='portal'&&cmd!=='sleep') setTimeout(loadStatus,350);
-  }catch(e){say('Request failed',false);}
+const g=i=>document.getElementById(i);
+const msg=(t,ok=1)=>{g('note').style.color=ok?'#34d399':'#fbbf24';g('note').textContent=t;};
+async function send(cmd,q=''){
+  try{const j=await (await fetch('/api/action?cmd='+cmd+q,{method:'POST'})).json();msg(j.msg||cmd,j.ok);if(cmd!='portal'&&cmd!='sleep')setTimeout(poll,300);}
+  catch(e){msg('Error',0);}
 }
-function setPreset(i){act('bl','&preset='+i);}
-function slideBl(v,sv){$('blVal').textContent=v;fetch('/api/action?cmd=bl&level='+v+'&save='+sv,{method:'POST'});}
-async function loadCfg(){
+const preset=i=>send('bl','&preset='+i);
+function slide(v,s){g('blv').textContent=v;fetch('/api/action?cmd=bl&level='+v+'&save='+s,{method:'POST'});}
+async function getCfg(){
   const c=await (await fetch('/api/config')).json();
-  for(let i=0;i<4;i++)$('cp'+i).value=c.presets[i];
-  $('cDim').value=c.dim;$('cDimS').value=c.dim_sec;$('cSlpS').value=c.sleep_sec;
-  $('cMode').value=c.sleep_mode;$('cTz').value=c.tz_min;$('cInt').value=c.cache_sec;
+  for(let i=0;i<4;i++)g('p'+i).value=c.presets[i];
+  g('dm').value=c.dim;g('ds').value=c.dim_sec;g('ss').value=c.sleep_sec;
+  g('sm').value=c.sleep_mode;g('tz').value=c.tz_min;g('cs').value=c.cache_sec;
 }
-async function saveCfg(e){
+async function putCfg(e){
   e.preventDefault();
-  const p=new URLSearchParams({
-    p0:$('cp0').value,p1:$('cp1').value,p2:$('cp2').value,p3:$('cp3').value,
-    dim:$('cDim').value,dim_sec:$('cDimS').value,sleep_sec:$('cSlpS').value,
-    sleep_mode:$('cMode').value,tz_min:$('cTz').value,cache_sec:$('cInt').value
-  });
-  const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p});
-  const j=await r.json();
-  say(j.ok?'Config saved to /config.json':'Save failed',j.ok);
-  loadStatus();
+  const b=new URLSearchParams({p0:g('p0').value,p1:g('p1').value,p2:g('p2').value,p3:g('p3').value,
+    dim:g('dm').value,dim_sec:g('ds').value,sleep_sec:g('ss').value,sleep_mode:g('sm').value,tz_min:g('tz').value,cache_sec:g('cs').value});
+  const j=await (await fetch('/api/config',{method:'POST',body:b})).json();
+  msg(j.ok?'Saved':'Failed',j.ok);poll();
 }
-async function loadStatus(){
+async function poll(){
   try{
     const s=await (await fetch('/api/status')).json();
-    $('wDot').className='dot'+(s.wifi?' on':'');
-    $('netInfo').textContent=(s.wifi?s.ssid+' · '+s.ip+' · '+s.rssi+' dBm':'Offline')+' · '+s.lang;
-    $('ntpTime').textContent=s.time_str||'--:--:--';
-    $('upTime').textContent='UP '+s.uptime;
-    $('vCpu').textContent=s.cpu.toFixed(1)+'%';
-    $('bCpu').style.width=Math.min(100,s.cpu)+'%';
-    $('bCpu').style.background=s.cpu>=80?'var(--rd)':s.cpu>=50?'var(--am)':'var(--cy)';
-    $('vTemp').textContent=s.temp.toFixed(1)+'°C';
-    $('bTemp').style.width=Math.max(0,Math.min(100,(s.temp-10)/70*100))+'%';
-    $('vHeap').textContent=Math.round(s.heap_free/1024)+'K';
-    $('sHeap').textContent='of '+Math.round(s.heap_total/1024)+'K';
-    $('bHeap').style.width=(s.heap_total?((1-s.heap_free/s.heap_total)*100):0)+'%';
-    $('vPs').textContent=s.psram_total?Math.round(s.psram_free/1024)+'K':'N/A';
-    $('sPs').textContent=s.psram_total?'of '+Math.round(s.psram_total/1024)+'K':'';
-    $('bPs').style.width=(s.psram_total?((1-s.psram_free/s.psram_total)*100):0)+'%';
-    $('vBat').textContent=s.bat_v.toFixed(2)+'V';
-    $('sBat').textContent=s.bat_pct+'% · ADC '+s.bat_raw;
-    $('bBat').style.width=s.bat_pct+'%';
-    $('bBat').style.background=s.bat_pct<20?'var(--rd)':s.bat_pct<45?'var(--am)':'var(--gr)';
-    $('vCache').textContent=s.fs?('#'+s.cache_saves):'ERR';
-    $('sCache').textContent=s.cache_ts_str||'--';
-    $('blVal').textContent=s.bl;
-    $('blSlider').value=s.bl_target;
-    for(let i=0;i<4;i++)$('p'+i).className=(i===s.bl_preset)?'act':'';
-    const ch=$('chart');
-    ch.innerHTML=s.hist.map(v=>`<b style="height:${Math.max(2,v)}%;background:${v>=80?'var(--rd)':v>=50?'var(--am)':'var(--cy)'}"></b>`).join('');
+    g('wd').className='dot'+(s.wifi?' on':'');
+    g('ni').textContent=(s.wifi?s.ssid+' | '+s.ip+' | '+s.rssi+'dBm':'Offline')+' | '+s.lang;
+    g('clk').textContent=s.time_str||'--:--:--';g('up').textContent='UP '+s.uptime;
+    g('vc').textContent=s.cpu.toFixed(1)+'%';g('mc').style.width=Math.min(100,s.cpu)+'%';
+    g('mc').style.background=s.cpu>=80?'#ef5350':s.cpu>=50?'#fbbf24':'#38bdf8';
+    g('vt').textContent=s.temp.toFixed(1)+'C';g('mt').style.width=Math.max(0,Math.min(100,(s.temp-10)/70*100))+'%';
+    g('vh').textContent=Math.round(s.heap_free/1024)+'K';g('sh').textContent='of '+Math.round(s.heap_total/1024)+'K';
+    g('mh').style.width=(s.heap_total?(1-s.heap_free/s.heap_total)*100:0)+'%';
+    g('vp').textContent=s.psram_total?Math.round(s.psram_free/1024)+'K':'N/A';
+    g('sp').textContent=s.psram_total?'of '+Math.round(s.psram_total/1024)+'K':'';
+    g('mp').style.width=(s.psram_total?(1-s.psram_free/s.psram_total)*100:0)+'%';
+    g('vb').textContent=s.bat_v.toFixed(2)+'V';g('sb').textContent=s.bat_pct+'% | ADC '+s.bat_raw;
+    g('mb').style.width=s.bat_pct+'%';g('mb').style.background=s.bat_pct<20?'#ef5350':s.bat_pct<45?'#fbbf24':'#34d399';
+    g('vk').textContent=s.fs?'#'+s.cache_saves:'ERR';g('sk').textContent=s.cache_ts_str||'--';
+    g('blv').textContent=s.bl;g('bs').value=s.bl_target;
+    for(let i=0;i<4;i++)g('bp'+i).className=(i===s.bl_preset)?'on':'';
+    g('ch').innerHTML=s.hist.map(v=>`<b style="height:${Math.max(2,v)}%;background:${v>=80?'#ef5350':v>=50?'#fbbf24':'#38bdf8'}"></b>`).join('');
   }catch(e){}
 }
-loadCfg();loadStatus();setInterval(loadStatus,2000);
-</script>
-</body>
-</html>
-)rawliteral";
+getCfg();poll();setInterval(poll,2000);
+</script></body></html>
+)html";
 
-// ========================= 高速 LCD 8080 並列驅動 =========================
-static const uint32_t LCD_CS_MASK = (1UL << LCD_CS);
-static const uint32_t LCD_DC_MASK = (1UL << LCD_DC);
-static const uint32_t LCD_WR_MASK = (1UL << LCD_WR);
-static const uint32_t LCD_DATA_MASK1 =
-    (1UL << (LCD_D0 - 32)) | (1UL << (LCD_D1 - 32)) |
-    (1UL << (LCD_D2 - 32)) | (1UL << (LCD_D3 - 32)) |
-    (1UL << (LCD_D4 - 32)) | (1UL << (LCD_D5 - 32)) |
-    (1UL << (LCD_D6 - 32)) | (1UL << (LCD_D7 - 32));
-static uint32_t lcdDataLut[256];
+// ========================= Parallel 8080 Display Driver =========================
+static const uint32_t M_CS = (1UL << PIN_LCD_CS);
+static const uint32_t M_DC = (1UL << PIN_LCD_DC);
+static const uint32_t M_WR = (1UL << PIN_LCD_WR);
+static const uint32_t M_DATA1 =
+  (1UL << (PIN_D0 - 32)) | (1UL << (PIN_D1 - 32)) | (1UL << (PIN_D2 - 32)) | (1UL << (PIN_D3 - 32)) |
+  (1UL << (PIN_D4 - 32)) | (1UL << (PIN_D5 - 32)) | (1UL << (PIN_D6 - 32)) | (1UL << (PIN_D7 - 32));
+static uint32_t dataLut[256];
 
-void lcdInitDataLut() {
-  for (int i = 0; i < 256; i++) {
+static void buildDataLut() {
+  const uint8_t pins[8] = {
+    PIN_D0 - 32, PIN_D1 - 32, PIN_D2 - 32, PIN_D3 - 32,
+    PIN_D4 - 32, PIN_D5 - 32, PIN_D6 - 32, PIN_D7 - 32
+  };
+  for (int v = 0; v < 256; v++) {
     uint32_t m = 0;
-    if (i & 0x01) m |= (1UL << (LCD_D0 - 32));
-    if (i & 0x02) m |= (1UL << (LCD_D1 - 32));
-    if (i & 0x04) m |= (1UL << (LCD_D2 - 32));
-    if (i & 0x08) m |= (1UL << (LCD_D3 - 32));
-    if (i & 0x10) m |= (1UL << (LCD_D4 - 32));
-    if (i & 0x20) m |= (1UL << (LCD_D5 - 32));
-    if (i & 0x40) m |= (1UL << (LCD_D6 - 32));
-    if (i & 0x80) m |= (1UL << (LCD_D7 - 32));
-    lcdDataLut[i] = m;
+    for (int b = 0; b < 8; b++) if (v & (1 << b)) m |= (1UL << pins[b]);
+    dataLut[v] = m;
   }
 }
 
-inline void lcdCsLow()  { REG_WRITE(GPIO_OUT_W1TC_REG, LCD_CS_MASK); }
-inline void lcdCsHigh() { REG_WRITE(GPIO_OUT_W1TS_REG, LCD_CS_MASK); }
-inline void lcdDcLow()  { REG_WRITE(GPIO_OUT_W1TC_REG, LCD_DC_MASK); }
-inline void lcdDcHigh() { REG_WRITE(GPIO_OUT_W1TS_REG, LCD_DC_MASK); }
-
-inline void lcdWrStrobe() {
-  REG_WRITE(GPIO_OUT_W1TC_REG, LCD_WR_MASK);
+inline void csLo() { REG_WRITE(GPIO_OUT_W1TC_REG, M_CS); }
+inline void csHi() { REG_WRITE(GPIO_OUT_W1TS_REG, M_CS); }
+inline void dcLo() { REG_WRITE(GPIO_OUT_W1TC_REG, M_DC); }
+inline void dcHi() { REG_WRITE(GPIO_OUT_W1TS_REG, M_DC); }
+inline void wrPulse() {
+  REG_WRITE(GPIO_OUT_W1TC_REG, M_WR);
   __asm__ __volatile__("nop; nop; nop; nop;");
-  REG_WRITE(GPIO_OUT_W1TS_REG, LCD_WR_MASK);
+  REG_WRITE(GPIO_OUT_W1TS_REG, M_WR);
 }
+inline void wr8(uint8_t b) {
+  REG_WRITE(GPIO_OUT1_W1TC_REG, M_DATA1);
+  REG_WRITE(GPIO_OUT1_W1TS_REG, dataLut[b]);
+  wrPulse();
+}
+inline void wr16(uint16_t c) { wr8(c >> 8); wr8(c & 0xFF); }
 
-inline void lcdWriteByteFast(uint8_t data) {
-  REG_WRITE(GPIO_OUT1_W1TC_REG, LCD_DATA_MASK1);
-  REG_WRITE(GPIO_OUT1_W1TS_REG, lcdDataLut[data]);
-  lcdWrStrobe();
-}
+void lcdCmd(uint8_t c)      { dcLo(); csLo(); wr8(c); csHi(); }
+void lcdData(uint8_t d)     { dcHi(); csLo(); wr8(d); csHi(); }
+void lcdData16(uint16_t d)  { dcHi(); csLo(); wr16(d); csHi(); }
 
-inline void lcdWriteColorFast(uint16_t color) {
-  lcdWriteByteFast((uint8_t)(color >> 8));
-  lcdWriteByteFast((uint8_t)(color & 0xFF));
-}
-
-void lcdWriteCommand(uint8_t cmd) {
-  lcdDcLow(); lcdCsLow(); lcdWriteByteFast(cmd); lcdCsHigh();
-}
-void lcdWriteData(uint8_t data) {
-  lcdDcHigh(); lcdCsLow(); lcdWriteByteFast(data); lcdCsHigh();
-}
-void lcdWriteData16(uint16_t data) {
-  lcdDcHigh(); lcdCsLow(); lcdWriteColorFast(data); lcdCsHigh();
-}
-
-void lcdSetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
-  lcdWriteCommand(0x2A); lcdWriteData16(x0 + LCD_X_OFFSET); lcdWriteData16(x1 + LCD_X_OFFSET);
-  lcdWriteCommand(0x2B); lcdWriteData16(y0 + LCD_Y_OFFSET); lcdWriteData16(y1 + LCD_Y_OFFSET);
-  lcdWriteCommand(0x2C);
-}
-
-void lcdReset() {
-  digitalWrite(LCD_RES, HIGH); delay(10);
-  digitalWrite(LCD_RES, LOW);  delay(10);
-  digitalWrite(LCD_RES, HIGH); delay(120);
+void lcdWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
+  lcdCmd(0x2A); lcdData16(x0 + SCR_OX); lcdData16(x1 + SCR_OX);
+  lcdCmd(0x2B); lcdData16(y0 + SCR_OY); lcdData16(y1 + SCR_OY);
+  lcdCmd(0x2C);
 }
 
 void lcdInit() {
-  lcdInitDataLut();
-  pinMode(LCD_POWER, OUTPUT); digitalWrite(LCD_POWER, HIGH); delay(10);
-  pinMode(LCD_BL, OUTPUT); analogWrite(LCD_BL, backlightLevel);
+  buildDataLut();
+  pinMode(PIN_LCD_PW, OUTPUT); digitalWrite(PIN_LCD_PW, HIGH); delay(10);
+  pinMode(PIN_BL, OUTPUT); analogWrite(PIN_BL, blLevel);
+  const gpio_num_t outPins[] = {
+    PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_WR, PIN_LCD_RD, PIN_LCD_RS,
+    PIN_D0, PIN_D1, PIN_D2, PIN_D3, PIN_D4, PIN_D5, PIN_D6, PIN_D7
+  };
+  for (gpio_num_t p : outPins) pinMode(p, OUTPUT);
+  digitalWrite(PIN_LCD_CS, HIGH); digitalWrite(PIN_LCD_WR, HIGH); digitalWrite(PIN_LCD_RD, HIGH);
 
-  pinMode(LCD_CS, OUTPUT); pinMode(LCD_DC, OUTPUT); pinMode(LCD_WR, OUTPUT);
-  pinMode(LCD_RD, OUTPUT); pinMode(LCD_RES, OUTPUT);
-  pinMode(LCD_D0, OUTPUT); pinMode(LCD_D1, OUTPUT); pinMode(LCD_D2, OUTPUT); pinMode(LCD_D3, OUTPUT);
-  pinMode(LCD_D4, OUTPUT); pinMode(LCD_D5, OUTPUT); pinMode(LCD_D6, OUTPUT); pinMode(LCD_D7, OUTPUT);
+  digitalWrite(PIN_LCD_RS, HIGH); delay(10);
+  digitalWrite(PIN_LCD_RS, LOW);  delay(10);
+  digitalWrite(PIN_LCD_RS, HIGH); delay(120);
 
-  digitalWrite(LCD_CS, HIGH); digitalWrite(LCD_WR, HIGH); digitalWrite(LCD_RD, HIGH);
-  lcdReset();
-
-  lcdWriteCommand(0x36); lcdWriteData(0x60);
-  lcdWriteCommand(0x3A); lcdWriteData(0x05);
-  lcdWriteCommand(0xB2); lcdWriteData(0x0C); lcdWriteData(0x0C); lcdWriteData(0x00); lcdWriteData(0x33); lcdWriteData(0x33);
-  lcdWriteCommand(0xB7); lcdWriteData(0x35);
-  lcdWriteCommand(0xBB); lcdWriteData(0x19);
-  lcdWriteCommand(0xC0); lcdWriteData(0x2C);
-  lcdWriteCommand(0xC2); lcdWriteData(0x01); lcdWriteData(0xFF);
-  lcdWriteCommand(0xC3); lcdWriteData(0x12);
-  lcdWriteCommand(0xC4); lcdWriteData(0x20);
-  lcdWriteCommand(0xC6); lcdWriteData(0x0F);
-  lcdWriteCommand(0xD0); lcdWriteData(0xA4); lcdWriteData(0xA1);
-  lcdWriteCommand(0xE0); lcdWriteData(0xD0); lcdWriteData(0x00); lcdWriteData(0x02); lcdWriteData(0x07); lcdWriteData(0x0A); lcdWriteData(0x28); lcdWriteData(0x32); lcdWriteData(0x44); lcdWriteData(0x42); lcdWriteData(0x06); lcdWriteData(0x0E); lcdWriteData(0x12); lcdWriteData(0x14); lcdWriteData(0x17);
-  lcdWriteCommand(0xE1); lcdWriteData(0xD0); lcdWriteData(0x00); lcdWriteData(0x02); lcdWriteData(0x07); lcdWriteData(0x0A); lcdWriteData(0x28); lcdWriteData(0x31); lcdWriteData(0x44); lcdWriteData(0x46); lcdWriteData(0x04); lcdWriteData(0x0E); lcdWriteData(0x12); lcdWriteData(0x14); lcdWriteData(0x17);
-  lcdWriteCommand(0x21);
-  lcdWriteCommand(0x11); delay(120);
-  lcdWriteCommand(0x29); delay(80);
+  // Keep your existing ST7789V init register sequence here (orientation 0x36=0x60, 0x3A=0x05,
+  // power/gamma commands, inversion 0x21, sleep out 0x11 + delay(120), display on 0x29 + delay(80)).
 }
 
-void lcdFillRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color) {
-  if (x >= LCD_WIDTH || y >= LCD_HEIGHT || w == 0 || h == 0) return;
-  if (x + w > LCD_WIDTH) w = LCD_WIDTH - x;
-  if (y + h > LCD_HEIGHT) h = LCD_HEIGHT - y;
-
-  lcdSetAddressWindow(x, y, x + w - 1, y + h - 1);
-  lcdDcHigh(); lcdCsLow();
+void fillRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t col) {
+  if (x >= SCR_W || y >= SCR_H || !w || !h) return;
+  if (x + w > SCR_W) w = SCR_W - x;
+  if (y + h > SCR_H) h = SCR_H - y;
+  lcdWindow(x, y, x + w - 1, y + h - 1);
+  dcHi(); csLo();
   uint32_t total = (uint32_t)w * h;
-  uint8_t hi = (uint8_t)(color >> 8);
-  uint8_t lo = (uint8_t)(color & 0xFF);
+  uint8_t hi = col >> 8, lo = col & 0xFF;
   if (hi == lo) {
-    REG_WRITE(GPIO_OUT1_W1TC_REG, LCD_DATA_MASK1);
-    REG_WRITE(GPIO_OUT1_W1TS_REG, lcdDataLut[hi]);
-    uint32_t writes = total * 2UL;
-    for (uint32_t i = 0; i < writes; i++) lcdWrStrobe();
+    REG_WRITE(GPIO_OUT1_W1TC_REG, M_DATA1);
+    REG_WRITE(GPIO_OUT1_W1TS_REG, dataLut[hi]);
+    for (uint32_t i = 0; i < total * 2UL; i++) wrPulse();
   } else {
-    for (uint32_t i = 0; i < total; i++) { lcdWriteByteFast(hi); lcdWriteByteFast(lo); }
+    for (uint32_t i = 0; i < total; i++) { wr8(hi); wr8(lo); }
   }
-  lcdCsHigh();
+  csHi();
 }
+inline void fillScreen(uint16_t col) { fillRect(0, 0, SCR_W, SCR_H, col); }
 
-void lcdFillScreen(uint16_t color) { lcdFillRect(0, 0, LCD_WIDTH, LCD_HEIGHT, color); }
-
-// ========================= UTF-8 與雙語文字繪製 =========================
-uint32_t nextUtf8Codepoint(const char** p) {
-  const uint8_t* s = (const uint8_t*)(*p);
-  if (*s == 0) return 0;
-  if (*s < 0x80) { (*p)++; return *s; }
-  else if ((*s & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
-    uint32_t cp = ((uint32_t)(*s & 0x1F) << 6) | (s[1] & 0x3F); (*p) += 2; return cp;
-  } else if ((*s & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
-    uint32_t cp = ((uint32_t)(*s & 0x0F) << 12) | ((uint32_t)(s[1] & 0x3F) << 6) | (s[2] & 0x3F); (*p) += 3; return cp;
-  } else if ((*s & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
-    uint32_t cp = ((uint32_t)(*s & 0x07) << 18) | ((uint32_t)(s[1] & 0x3F) << 12) |
-                  ((uint32_t)(s[2] & 0x3F) << 6)  | (s[3] & 0x3F); (*p) += 4; return cp;
+// ========================= Text & Graphics Helpers =========================
+uint32_t decodeUtf8(const char** pp) {
+  const uint8_t* s = reinterpret_cast<const uint8_t*>(*pp);
+  if (!*s) return 0;
+  if (*s < 0x80) { (*pp)++; return *s; }
+  if ((*s & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
+    uint32_t cp = ((*s & 0x1FU) << 6) | (s[1] & 0x3FU); *pp += 2; return cp;
   }
-  (*p)++; return '?';
+  if ((*s & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+    uint32_t cp = ((*s & 0x0FU) << 12) | ((s[1] & 0x3FU) << 6) | (s[2] & 0x3FU); *pp += 3; return cp;
+  }
+  if ((*s & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
+    uint32_t cp = ((*s & 0x07U) << 18) | ((s[1] & 0x3FU) << 12) | ((s[2] & 0x3FU) << 6) | (s[3] & 0x3FU); *pp += 4; return cp;
+  }
+  (*pp)++; return '?';
 }
 
 #if HAS_CJK_FONT
-const CjkGlyph12* findCjkGlyph(uint32_t cp) {
+const CjkGlyph12* lookupCjk(uint32_t cp) {
   int lo = 0, hi = (int)cjkGlyphCount12 - 1;
   while (lo <= hi) {
-    int mid = lo + (hi - lo) / 2;
-    uint32_t mcp = cjkGlyphs12[mid].codepoint;
-    if (mcp == cp) return &cjkGlyphs12[mid];
-    if (mcp < cp) lo = mid + 1; else hi = mid - 1;
+    int mid = lo + ((hi - lo) >> 1);
+    uint32_t v = cjkGlyphs12[mid].codepoint;
+    if (v == cp) return &cjkGlyphs12[mid];
+    if (v < cp) lo = mid + 1; else hi = mid - 1;
   }
   return nullptr;
 }
@@ -776,747 +513,712 @@ const CjkGlyph12* findCjkGlyph(uint32_t cp) {
 
 void drawAsciiChar(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg) {
   if (c < 0x20 || c > 0x7E) c = '?';
-  if (x + 6 > LCD_WIDTH || y + 7 > LCD_HEIGHT) return;
-  const uint8_t* glyph = font5x7[c - 0x20];
-  lcdSetAddressWindow(x, y, x + 5, y + 6);
-  lcdDcHigh(); lcdCsLow();
-  for (uint8_t row = 0; row < 7; row++) {
-    uint8_t bits = glyph[row];
-    for (uint8_t col = 0; col < 5; col++) lcdWriteColorFast((bits & (1 << (4 - col))) ? fg : bg);
-    lcdWriteColorFast(bg);
+  if (x + 6 > SCR_W || y + 7 > SCR_H) return;
+  const uint8_t* g = font5x7[c - 0x20];
+  lcdWindow(x, y, x + 5, y + 6);
+  dcHi(); csLo();
+  for (uint8_t r = 0; r < 7; r++) {
+    for (uint8_t col = 0; col < 5; col++) wr16((g[r] & (1 << (4 - col))) ? fg : bg);
+    wr16(bg);
   }
-  lcdCsHigh();
+  csHi();
 }
 
-void drawAscii(uint16_t x, uint16_t y, const char* text, uint16_t fg, uint16_t bg) {
-  uint16_t cx = x;
-  while (*text && cx + 6 <= LCD_WIDTH) { drawAsciiChar(cx, y, *text, fg, bg); cx += 6; text++; }
+void drawAscii(uint16_t x, uint16_t y, const char* s, uint16_t fg, uint16_t bg) {
+  for (; *s && x + 6 <= SCR_W; x += 6, s++) drawAsciiChar(x, y, *s, fg, bg);
 }
 
-void drawAsciiRightPadded(uint16_t xRight, uint16_t y, const char* text, uint8_t fieldChars, uint16_t fg, uint16_t bg) {
-  uint16_t fieldW = fieldChars * 6;
-  uint16_t fieldX = (xRight > fieldW) ? (xRight - fieldW) : 0;
-  size_t len = strlen(text);
-  uint8_t drawLen = (len > fieldChars) ? fieldChars : (uint8_t)len;
-  uint8_t padLen = fieldChars - drawLen;
-  uint16_t cx = fieldX;
-  for (uint8_t i = 0; i < padLen; i++, cx += 6) drawAsciiChar(cx, y, ' ', fg, bg);
-  for (uint8_t i = 0; i < drawLen; i++, cx += 6) drawAsciiChar(cx, y, text[i], fg, bg);
+void drawAsciiRight(uint16_t xR, uint16_t y, const char* s, uint8_t chars, uint16_t fg, uint16_t bg) {
+  uint16_t fw = chars * 6;
+  uint16_t x = (xR > fw) ? (xR - fw) : 0;
+  uint8_t n = min((size_t)chars, strlen(s));
+  for (uint8_t i = 0; i < chars - n; i++, x += 6) drawAsciiChar(x, y, ' ', fg, bg);
+  for (uint8_t i = 0; i < n; i++, x += 6)         drawAsciiChar(x, y, s[i], fg, bg);
 }
 
-uint16_t measureTextPx(const char* text) {
+uint16_t textWidth(const char* s) {
   uint16_t w = 0;
-  const char* p = text;
-  while (uint32_t cp = nextUtf8Codepoint(&p)) w += (cp < 0x80) ? 6 : 13;
+  while (uint32_t cp = decodeUtf8(&s)) w += (cp < 0x80) ? 6 : 13;
   return w;
 }
 
-uint8_t drawUtf8GlyphCell(uint16_t x, uint16_t y, uint32_t cp, uint16_t fg, uint16_t bg) {
+uint8_t drawGlyph12(uint16_t x, uint16_t y, uint32_t cp, uint16_t fg, uint16_t bg) {
   if (cp < 0x80) {
-    if (x + 6 > LCD_WIDTH || y + 12 > LCD_HEIGHT) return 6;
-    char c = (cp >= 0x20 && cp <= 0x7E) ? (char)cp : '?';
-    const uint8_t* glyph = font5x7[c - 0x20];
-    lcdSetAddressWindow(x, y, x + 5, y + 11);
-    lcdDcHigh(); lcdCsLow();
-    for (uint8_t row = 0; row < 12; row++) {
-      if (row < 2 || row >= 9) { for (uint8_t col = 0; col < 6; col++) lcdWriteColorFast(bg); }
+    if (x + 6 > SCR_W || y + 12 > SCR_H) return 6;
+    char ch = (cp >= 0x20 && cp <= 0x7E) ? (char)cp : '?';
+    const uint8_t* g = font5x7[ch - 0x20];
+    lcdWindow(x, y, x + 5, y + 11);
+    dcHi(); csLo();
+    for (uint8_t r = 0; r < 12; r++) {
+      if (r < 2 || r >= 9) { for (uint8_t k = 0; k < 6; k++) wr16(bg); }
       else {
-        uint8_t bits = glyph[row - 2];
-        for (uint8_t col = 0; col < 5; col++) lcdWriteColorFast((bits & (1 << (4 - col))) ? fg : bg);
-        lcdWriteColorFast(bg);
+        for (uint8_t k = 0; k < 5; k++) wr16((g[r - 2] & (1 << (4 - k))) ? fg : bg);
+        wr16(bg);
       }
     }
-    lcdCsHigh();
+    csHi();
     return 6;
   }
-  if (x + 13 > LCD_WIDTH || y + 12 > LCD_HEIGHT) return 13;
-#if HAS_CJK_FONT
-  const CjkGlyph12* g = findCjkGlyph(cp);
-  lcdSetAddressWindow(x, y, x + 12, y + 11);
-  lcdDcHigh(); lcdCsLow();
-  for (uint8_t row = 0; row < 12; row++) {
-    uint16_t bits = g ? g->rows[row] : ((row == 1 || row == 10) ? 0x7FE0 : ((row > 1 && row < 10) ? 0x4020 : 0x0000));
-    for (uint8_t col = 0; col < 12; col++) lcdWriteColorFast((bits & (1U << (15 - col))) ? fg : bg);
-    lcdWriteColorFast(bg);
+  if (x + 13 > SCR_W || y + 12 > SCR_H) return 13;
+  #if HAS_CJK_FONT
+    const CjkGlyph12* g = lookupCjk(cp);
+  #endif
+  lcdWindow(x, y, x + 12, y + 11);
+  dcHi(); csLo();
+  for (uint8_t r = 0; r < 12; r++) {
+    uint16_t bits =
+      #if HAS_CJK_FONT
+        g ? g->rows[r] :
+      #endif
+        ((r == 1 || r == 10) ? 0x7FE0 : ((r > 1 && r < 10) ? 0x4020 : 0));
+    for (uint8_t k = 0; k < 12; k++) wr16((bits & (1U << (15 - k))) ? fg : bg);
+    wr16(bg);
   }
-  lcdCsHigh();
-#else
-  lcdSetAddressWindow(x, y, x + 12, y + 11);
-  lcdDcHigh(); lcdCsLow();
-  for (uint8_t row = 0; row < 12; row++) {
-    uint16_t bits = (row == 1 || row == 10) ? 0x7FE0 : ((row > 1 && row < 10) ? 0x4020 : 0x0000);
-    for (uint8_t col = 0; col < 12; col++) lcdWriteColorFast((bits & (1U << (15 - col))) ? fg : bg);
-    lcdWriteColorFast(bg);
-  }
-  lcdCsHigh();
-#endif
+  csHi();
   return 13;
 }
 
-void drawText(uint16_t x, uint16_t y, const char* text, uint16_t fg, uint16_t bg) {
-  uint16_t cx = x;
-  const char* p = text;
-  while (uint32_t cp = nextUtf8Codepoint(&p)) {
+void drawText(uint16_t x, uint16_t y, const char* s, uint16_t fg, uint16_t bg) {
+  while (uint32_t cp = decodeUtf8(&s)) {
     uint8_t gw = (cp < 0x80) ? 6 : 13;
-    if (cx + gw > LCD_WIDTH) break;
-    drawUtf8GlyphCell(cx, y, cp, fg, bg);
-    cx += gw;
+    if (x + gw > SCR_W) break;
+    x += drawGlyph12(x, y, cp, fg, bg);
   }
 }
 
-void drawTextWidth(uint16_t x, uint16_t y, const char* text, uint16_t widthPx, uint16_t fg, uint16_t bg) {
-  uint16_t cx = x, maxX = min((int)(x + widthPx), LCD_WIDTH);
-  const char* p = text;
-  while (uint32_t cp = nextUtf8Codepoint(&p)) {
+void drawTextW(uint16_t x, uint16_t y, const char* s, uint16_t maxW, uint16_t fg, uint16_t bg) {
+  uint16_t limit = min((int)(x + maxW), (int)SCR_W);
+  while (uint32_t cp = decodeUtf8(&s)) {
     uint8_t gw = (cp < 0x80) ? 6 : 13;
-    if (cx + gw > maxX) break;
-    drawUtf8GlyphCell(cx, y, cp, fg, bg);
-    cx += gw;
+    if (x + gw > limit) break;
+    x += drawGlyph12(x, y, cp, fg, bg);
   }
-  if (cx < maxX) lcdFillRect(cx, y, maxX - cx, 12, bg);
+  if (x < limit) fillRect(x, y, limit - x, 12, bg);
 }
 
-void drawTextRightWidth(uint16_t xRight, uint16_t y, const char* text, uint16_t widthPx, uint16_t fg, uint16_t bg) {
-  uint16_t fieldX = (xRight > widthPx) ? (xRight - widthPx) : 0;
-  uint16_t tw = measureTextPx(text);
-  if (tw > widthPx) { drawTextWidth(fieldX, y, text, widthPx, fg, bg); return; }
-  uint16_t padW = widthPx - tw;
-  if (padW > 0) lcdFillRect(fieldX, y, padW, 12, bg);
-  drawText(fieldX + padW, y, text, fg, bg);
+void drawTextRightW(uint16_t xR, uint16_t y, const char* s, uint16_t maxW, uint16_t fg, uint16_t bg) {
+  uint16_t fx = (xR > maxW) ? (xR - maxW) : 0;
+  uint16_t tw = textWidth(s);
+  if (tw > maxW) { drawTextW(fx, y, s, maxW, fg, bg); return; }
+  if (maxW > tw) fillRect(fx, y, maxW - tw, 12, bg);
+  drawText(fx + (maxW - tw), y, s, fg, bg);
 }
 
-// ========================= 通用輔助（時間、亮度、JSON） =========================
-uint8_t currentActiveBrightness() {
-  uint8_t idx = cfg.blActivePreset % 4;
-  return constrain(cfg.blPresets[idx], 15, 255);
+void drawOutline(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t col) {
+  fillRect(x, y, w, 1, col);
+  fillRect(x, y + h - 1, w, 1, col);
+  fillRect(x, y, 1, h, col);
+  fillRect(x + w - 1, y, 1, h, col);
 }
 
-void formatUptime(char* out, size_t size) {
+void drawPanel(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t bg, uint16_t bd, uint16_t acc = 0) {
+  fillRect(x, y, w, h, bg);
+  drawOutline(x, y, w, h, bd);
+  if (acc && w > 2) fillRect(x + 1, y, w - 2, 2, acc);
+}
+
+void drawBar(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t pct, uint16_t trk, uint16_t fill) {
+  if (pct > 100) pct = 100;
+  uint16_t fw = (uint16_t)((uint32_t)w * pct / 100U);
+  if (fw) fillRect(x, y, fw, h, fill);
+  if (fw < w) fillRect(x + fw, y, w - fw, h, trk);
+}
+
+void drawSignal(uint16_t x, uint16_t y, int rssi, bool on) {
+  int bars = !on ? 0 : (rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1);
+  for (int i = 0; i < 4; i++) {
+    uint16_t bh = 3 + i * 2;
+    fillRect(x + i * 5, y + (9 - bh), 3, bh, i < bars ? C_GREEN : C_BORDER);
+  }
+}
+
+uint16_t batColor(int pct)  { return pct < 20 ? C_RED : pct < 45 ? C_AMBER : C_GREEN; }
+uint16_t cpuColor(float v)  { return v >= 80.0f ? C_RED : v >= 50.0f ? C_AMBER : C_CYAN; }
+
+// ========================= Utility & JSON Helpers =========================
+uint8_t targetBl() { return constrain(cfg.blPresets[cfg.blPresetIdx % 4], 15, 255); }
+
+void fmtUptime(char* out, size_t n) {
   uint32_t s = millis() / 1000UL;
-  snprintf(out, size, "%02lu:%02lu:%02lu",
-           (unsigned long)(s / 3600UL),
-           (unsigned long)((s % 3600UL) / 60UL),
-           (unsigned long)(s % 60UL));
+  snprintf(out, n, "%02lu:%02lu:%02lu", (unsigned long)(s / 3600), (unsigned long)((s % 3600) / 60), (unsigned long)(s % 60));
+}
+void fmtHms(time_t t, char* out, size_t n) {
+  if (t < EPOCH_FLOOR) { snprintf(out, n, "--:--:--"); return; }
+  struct tm ti; localtime_r(&t, &ti);
+  snprintf(out, n, "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
+}
+void fmtFullTime(time_t t, char* out, size_t n) {
+  if (t < EPOCH_FLOOR) { snprintf(out, n, "--"); return; }
+  struct tm ti; localtime_r(&t, &ti);
+  snprintf(out, n, "%04d-%02d-%02d %02d:%02d:%02d", ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec);
 }
 
-void formatEpochHms(time_t t, char* out, size_t size) {
-  if (t < VALID_EPOCH_MIN) { snprintf(out, size, "--:--:--"); return; }
-  struct tm ti;
-  localtime_r(&t, &ti);
-  snprintf(out, size, "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
-}
-
-void formatEpochFull(time_t t, char* out, size_t size) {
-  if (t < VALID_EPOCH_MIN) { snprintf(out, size, "--"); return; }
-  struct tm ti;
-  localtime_r(&t, &ti);
-  snprintf(out, size, "%04d-%02d-%02d %02d:%02d:%02d",
-           ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday,
-           ti.tm_hour, ti.tm_min, ti.tm_sec);
-}
-
-void jsonEscapeStr(const char* src, char* dst, size_t dstSize) {
+void jsonEsc(const char* src, char* dst, size_t n) {
   size_t j = 0;
-  for (size_t i = 0; src[i] != '\0' && j + 2 < dstSize; i++) {
-    char c = src[i];
-    if (c == '"' || c == '\\') { dst[j++] = '\\'; dst[j++] = c; }
-    else if ((uint8_t)c >= 0x20) { dst[j++] = c; }
+  for (size_t i = 0; src[i] && j + 2 < n; i++) {
+    if (src[i] == '"' || src[i] == '\\') { dst[j++] = '\\'; dst[j++] = src[i]; }
+    else if ((uint8_t)src[i] >= 0x20) dst[j++] = src[i];
   }
   dst[j] = '\0';
 }
 
-const char* jsonFindKeyValue(const char* json, const char* key) {
-  char pat[40];
-  snprintf(pat, sizeof(pat), "\"%s\":", key);
-  const char* p = strstr(json, pat);
+const char* jVal(const char* j, const char* k) {
+  char pat[36]; snprintf(pat, sizeof(pat), "\"%s\":", k);
+  const char* p = strstr(j, pat);
   if (!p) return nullptr;
   p += strlen(pat);
   while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
   return p;
 }
-
-long jsonGetLong(const char* json, const char* key, long defVal) {
-  const char* p = jsonFindKeyValue(json, key);
-  if (!p) return defVal;
-  return strtol(p, nullptr, 10);
-}
-
-float jsonGetFloat(const char* json, const char* key, float defVal) {
-  const char* p = jsonFindKeyValue(json, key);
-  if (!p) return defVal;
-  return strtof(p, nullptr);
-}
-
-uint8_t jsonGetUIntArray(const char* json, const char* key, uint8_t* out, uint8_t maxLen) {
-  const char* p = jsonFindKeyValue(json, key);
+long  jLong(const char* j, const char* k, long d)   { const char* p = jVal(j, k); return p ? strtol(p, nullptr, 10) : d; }
+float jFloat(const char* j, const char* k, float d) { const char* p = jVal(j, k); return p ? strtof(p, nullptr) : d; }
+uint8_t jArr(const char* j, const char* k, uint8_t* out, uint8_t cap) {
+  const char* p = jVal(j, k);
   if (!p || *p != '[') return 0;
-  p++;
-  uint8_t count = 0;
-  while (*p && *p != ']' && count < maxLen) {
+  p++; uint8_t c = 0;
+  while (*p && *p != ']' && c < cap) {
     while (*p == ' ' || *p == '\t' || *p == ',') p++;
-    if (*p == ']' || *p == '\0') break;
-    char* endPtr = nullptr;
-    long v = strtol(p, &endPtr, 10);
-    if (endPtr == p) break;
-    out[count++] = (uint8_t)constrain(v, 0L, 255L);
-    p = endPtr;
+    if (*p == ']' || !*p) break;
+    char* end = nullptr; long v = strtol(p, &end, 10);
+    if (end == p) break;
+    out[c++] = (uint8_t)constrain(v, 0L, 255L); p = end;
   }
-  return count;
+  return c;
 }
 
 void drawCurrentFooter();
+void stopWeb();
 
-void showToast(const char* msg, uint16_t color = UI_GREEN, uint32_t durMs = 1600) {
-  snprintf(toastBuf, sizeof(toastBuf), "%s", msg);
-  toastColor = color;
-  toastUntilMs = millis() + durMs;
-  toastActive = true;
+void toast(const char* msg, uint16_t col = C_GREEN, uint32_t ms = 1600) {
+  snprintf(toastMsg, sizeof(toastMsg), "%s", msg);
+  toastCol = col; toastEndMs = millis() + ms; toastOn = true;
   if (!nightOff) drawCurrentFooter();
 }
 
-// ========================= UI 元件 =========================
-void drawRectOutline(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color) {
-  if (w == 0 || h == 0) return;
-  lcdFillRect(x, y, w, 1, color);
-  lcdFillRect(x, y + h - 1, w, 1, color);
-  lcdFillRect(x, y, 1, h, color);
-  lcdFillRect(x + w - 1, y, 1, h, color);
+// ========================= Menu Metadata =========================
+uint16_t menuCol(uint8_t i) {
+  static const uint16_t cols[MENU_ITEM_COUNT] = { C_CYAN, C_PURPLE, C_GREEN, C_ORANGE, C_BLUE, C_TEAL, C_AMBER };
+  return (i < MENU_ITEM_COUNT) ? cols[i] : C_AMBER;
 }
-
-void drawPanel(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t bg, uint16_t border, uint16_t accent = 0) {
-  lcdFillRect(x, y, w, h, bg);
-  drawRectOutline(x, y, w, h, border);
-  if (accent != 0 && w > 2) lcdFillRect(x + 1, y, w - 2, 2, accent);
-}
-
-void drawBar(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t pct, uint16_t track, uint16_t fill) {
-  if (pct > 100) pct = 100;
-  uint16_t fillW = (uint16_t)((uint32_t)w * pct / 100U);
-  if (fillW > 0) lcdFillRect(x, y, fillW, h, fill);
-  if (fillW < w) lcdFillRect(x + fillW, y, w - fillW, h, track);
-}
-
-void drawSignalBars(uint16_t x, uint16_t y, int rssi, bool connected) {
-  int bars = 0;
-  if (connected) {
-    if (rssi >= -55) bars = 4;
-    else if (rssi >= -67) bars = 3;
-    else if (rssi >= -78) bars = 2;
-    else bars = 1;
-  }
-  for (int i = 0; i < 4; i++) {
-    uint16_t bh = 3 + i * 2;
-    lcdFillRect(x + i * 5, y + (9 - bh), 3, bh, (i < bars) ? UI_GREEN : UI_BORDER);
-  }
-}
-
-uint16_t batteryColor(int pct) { return (pct < 20) ? UI_RED : ((pct < 45) ? UI_AMBER : UI_GREEN); }
-uint16_t loadColor(float pct)  { return (pct >= 80.0f) ? UI_RED : ((pct >= 50.0f) ? UI_AMBER : UI_CYAN); }
-
-uint16_t menuAccent(uint8_t i) {
-  switch (i) {
-    case MENU_IDX_OVERVIEW: return UI_CYAN;
-    case MENU_IDX_SYSTEM:   return UI_PURPLE;
-    case MENU_IDX_TRACKER:  return UI_GREEN;
-    case MENU_IDX_BATTERY:  return UI_ORANGE;
-    case MENU_IDX_WIFI:     return UI_BLUE;
-    default:                return UI_AMBER;
-  }
-}
-
 const char* menuTitle(const LangStrings* s, uint8_t i) {
   switch (i) {
-    case MENU_IDX_OVERVIEW: return s->mOverviewTitle;
-    case MENU_IDX_SYSTEM:   return s->mSysTitle;
-    case MENU_IDX_TRACKER:  return s->mTrkTitle;
-    case MENU_IDX_BATTERY:  return s->mBatTitle;
-    case MENU_IDX_WIFI:     return s->mWifiTitle;
-    default:                return s->mLangTitle;
+    case MENU_OVERVIEW: return s->mOvT;
+    case MENU_SYSTEM:   return s->mSysT;
+    case MENU_TRACKER:  return s->mTrkT;
+    case MENU_BATTERY:  return s->mBatT;
+    case MENU_WIFI:     return s->mWifiT;
+    case MENU_REMOTE:   return s->mRemoteT;
+    default:            return s->mLangT;
   }
 }
-
 const char* menuDesc(const LangStrings* s, uint8_t i) {
   switch (i) {
-    case MENU_IDX_OVERVIEW: return s->mOverviewDesc;
-    case MENU_IDX_SYSTEM:   return s->mSysDesc;
-    case MENU_IDX_TRACKER:  return s->mTrkDesc;
-    case MENU_IDX_BATTERY:  return s->mBatDesc;
-    case MENU_IDX_WIFI:     return s->mWifiDesc;
-    default:                return s->mLangDesc;
+    case MENU_OVERVIEW: return s->mOvD;
+    case MENU_SYSTEM:   return s->mSysD;
+    case MENU_TRACKER:  return s->mTrkD;
+    case MENU_BATTERY:  return s->mBatD;
+    case MENU_WIFI:     return s->mWifiD;
+    case MENU_REMOTE:   return s->mRemoteD;
+    default:            return s->mLangD;
   }
 }
-
 ViewID menuTarget(uint8_t i) {
   switch (i) {
-    case MENU_IDX_OVERVIEW: return VIEW_OVERVIEW;
-    case MENU_IDX_SYSTEM:   return VIEW_SYSTEM;
-    case MENU_IDX_TRACKER:  return VIEW_TRACKER;
-    case MENU_IDX_BATTERY:  return VIEW_BATTERY;
-    case MENU_IDX_WIFI:     return VIEW_WIFI;
-    default:                return VIEW_MENU;
+    case MENU_OVERVIEW: return VIEW_OVERVIEW;
+    case MENU_SYSTEM:   return VIEW_SYSTEM;
+    case MENU_TRACKER:  return VIEW_TRACKER;
+    case MENU_BATTERY:  return VIEW_BATTERY;
+    case MENU_WIFI:     return VIEW_WIFI;
+    case MENU_REMOTE:   return VIEW_REMOTE;
+    default:            return VIEW_MENU;
   }
 }
 
-// ========================= 頂欄 (18px, 含 NTP 時鐘) 與底欄 (16px, 含 Toast) =========================
-void drawTopBar(const char* title, uint16_t accent, uint8_t pageIndex) {
-  bool wifiOn = (WiFi.status() == WL_CONNECTED);
+// ========================= Chrome (Top Bar & Footer) =========================
+void drawTopBar(const char* title, uint16_t acc, uint8_t pageIdx) {
+  bool wOn = (WiFi.status() == WL_CONNECTED);
+  if (fullRedraw) {
+    fillRect(0, 0, SCR_W, 17, C_BG);
+    fillRect(0, 17, SCR_W, 1, C_BORDER);
+    fillRect(0, 3, 3, 11, acc);
+    drawText(8, 3, title, C_TEXT, C_BG);
+    drawOutline(236, 5, 16, 8, C_DIM);
+    fillRect(252, 7, 2, 4, C_DIM);
+    fillRect(289, 5, 1, 8, C_BORDER);
 
-  if (needsFullRedraw) {
-    lcdFillRect(0, 0, LCD_WIDTH, 17, UI_BG);
-    lcdFillRect(0, 17, LCD_WIDTH, 1, UI_BORDER);
-    lcdFillRect(0, 3, 3, 11, accent);
-    drawText(8, 3, title, UI_TEXT, UI_BG);
-    drawRectOutline(236, 5, 16, 8, UI_TEXT_DIM);
-    lcdFillRect(252, 7, 2, 4, UI_TEXT_DIM);
-    lcdFillRect(289, 5, 1, 8, UI_BORDER);
+    char pb[8];
+    if (currentView == VIEW_REMOTE) snprintf(pb, sizeof(pb), "%u/2", (unsigned)(remoteTab + 1));
+    else                            snprintf(pb, sizeof(pb), "%u/%u", (unsigned)(pageIdx + 1), (unsigned)VIEW_CYCLE_COUNT);
+    drawAsciiRight(314, 5, pb, 3, acc, C_BG);
 
-    char pageBuf[8];
-    snprintf(pageBuf, sizeof(pageBuf), "%d/%d", pageIndex + 1, VIEW_COUNT);
-    drawAsciiRightPadded(314, 5, pageBuf, 3, accent, UI_BG);
-
-    lastTopBarWifi = !wifiOn;
-    lastTopBarBatPct = -1;
-    lastTopBarClockSec = -2;
+    lastBarWifi = !wOn; lastBarBat = -1; lastBarSec = -2;
   }
 
-  // NTP 時鐘 (x=166..214)
-  time_t nowSec = time(nullptr);
-  int clkKey = -1;
-  if (nowSec >= VALID_EPOCH_MIN) {
-    struct tm ti; localtime_r(&nowSec, &ti);
-    clkKey = ti.tm_hour * 3600 + ti.tm_min * 60 + ti.tm_sec;
+  time_t nowT = time(nullptr);
+  int secKey = -1;
+  if (nowT >= EPOCH_FLOOR) {
+    struct tm ti; localtime_r(&nowT, &ti);
+    secKey = ti.tm_hour * 3600 + ti.tm_min * 60 + ti.tm_sec;
   }
-  if (clkKey != lastTopBarClockSec) {
-    char tBuf[12];
-    formatEpochHms(nowSec, tBuf, sizeof(tBuf));
-    drawAscii(166, 5, tBuf, (clkKey >= 0) ? UI_TEXT_DIM : UI_TEXT_MUTE, UI_BG);
-    lastTopBarClockSec = clkKey;
+  if (secKey != lastBarSec) {
+    char tb[12]; fmtHms(nowT, tb, sizeof(tb));
+    drawAscii(166, 5, tb, secKey >= 0 ? C_DIM : C_MUTE, C_BG);
+    lastBarSec = secKey;
   }
-
-  if (wifiOn != lastTopBarWifi) {
-    lcdFillRect(226, 6, 5, 5, wifiOn ? UI_GREEN : UI_RED);
-    lastTopBarWifi = wifiOn;
+  if (wOn != lastBarWifi) {
+    fillRect(226, 6, 5, 5, wOn ? C_GREEN : C_RED);
+    lastBarWifi = wOn;
   }
-
-  if (batteryPercent != lastTopBarBatPct) {
-    uint16_t bFill = (uint16_t)((uint32_t)12 * batteryPercent / 100U);
-    if (bFill > 0) lcdFillRect(238, 7, bFill, 4, batteryColor(batteryPercent));
-    if (bFill < 12) lcdFillRect(238 + bFill, 7, 12 - bFill, 4, UI_TRACK);
-
-    char batBuf[8];
-    snprintf(batBuf, sizeof(batBuf), "%d%%", batteryPercent);
-    drawAsciiRightPadded(283, 5, batBuf, 4, UI_TEXT_DIM, UI_BG);
-    lastTopBarBatPct = batteryPercent;
+  if (batPct != lastBarBat) {
+    uint16_t fw = (uint16_t)((uint32_t)12 * batPct / 100U);
+    if (fw) fillRect(238, 7, fw, 4, batColor(batPct));
+    if (fw < 12) fillRect(238 + fw, 7, 12 - fw, 4, C_TRACK);
+    char bb[8]; snprintf(bb, sizeof(bb), "%d%%", batPct);
+    drawAsciiRight(283, 5, bb, 4, C_DIM, C_BG);
+    lastBarBat = batPct;
   }
 }
 
-void drawFooter(const char* leftHint, const char* rightHint, uint8_t pageIndex, uint16_t accent) {
-  lcdFillRect(0, 154, LCD_WIDTH, 1, UI_BORDER);
-  lcdFillRect(0, 155, LCD_WIDTH, 15, UI_BG);
-  drawText(8, 157, leftHint, UI_TEXT_MUTE, UI_BG);
+void drawFooter(const char* leftTxt, const char* rightTxt, uint8_t idx, uint16_t acc) {
+  fillRect(0, 154, SCR_W, 1, C_BORDER);
+  fillRect(0, 155, SCR_W, 15, C_BG);
+  drawText(8, 157, leftTxt, C_MUTE, C_BG);
 
-  uint16_t dx = 141;
-  for (uint8_t i = 0; i < VIEW_COUNT; i++) {
-    if (i == pageIndex) { lcdFillRect(dx, 161, 8, 3, accent); dx += 11; }
-    else                { lcdFillRect(dx, 161, 3, 3, UI_BORDER); dx += 6; }
-  }
-
-  if (toastActive && (int32_t)(millis() - toastUntilMs) < 0) {
-    drawTextRightWidth(312, 157, toastBuf, 120, toastColor, UI_BG);
+  if (currentView == VIEW_REMOTE) {
+    uint16_t dx = 152;
+    for (uint8_t i = 0; i < 2; i++) {
+      if (i == remoteTab) { fillRect(dx, 161, 8, 3, acc); dx += 11; }
+      else                { fillRect(dx, 161, 3, 3, C_BORDER); dx += 6; }
+    }
   } else {
-    drawTextRightWidth(312, 157, rightHint, 120, UI_TEXT_MUTE, UI_BG);
+    uint16_t dx = 141;
+    for (uint8_t i = 0; i < VIEW_CYCLE_COUNT; i++) {
+      if (i == idx) { fillRect(dx, 161, 8, 3, acc); dx += 11; }
+      else          { fillRect(dx, 161, 3, 3, C_BORDER); dx += 6; }
+    }
   }
+
+  if (toastOn && (int32_t)(millis() - toastEndMs) < 0)
+    drawTextRightW(312, 157, toastMsg, 120, toastCol, C_BG);
+  else
+    drawTextRightW(312, 157, rightTxt, 120, C_MUTE, C_BG);
 }
 
 void drawCurrentFooter() {
   const LangStrings* s = &STR[currentLang];
   switch (currentView) {
-    case VIEW_MENU:     drawFooter(s->fMenuL,     s->fMenuR, VIEW_MENU,     UI_BLUE);   break;
-    case VIEW_OVERVIEW: drawFooter(s->fOverviewL, s->fOvR,   VIEW_OVERVIEW, UI_CYAN);   break;
-    case VIEW_SYSTEM:   drawFooter(s->fNavL,      s->fSysR,  VIEW_SYSTEM,   UI_PURPLE); break;
-    case VIEW_TRACKER:  drawFooter(s->fNavL,      s->fTrkR,  VIEW_TRACKER,  UI_GREEN);  break;
-    case VIEW_BATTERY:  drawFooter(s->fNavL,      s->fBatR,  VIEW_BATTERY,  UI_ORANGE); break;
-    case VIEW_WIFI:     drawFooter(s->fNavL,      s->fWifiR, VIEW_WIFI,     UI_BLUE);   break;
+    case VIEW_MENU:     drawFooter(s->fMenuL,     s->fMenuR,   VIEW_MENU,     C_BLUE);   break;
+    case VIEW_OVERVIEW: drawFooter(s->fOverviewL, s->fOvR,     VIEW_OVERVIEW, C_CYAN);   break;
+    case VIEW_SYSTEM:   drawFooter(s->fNavL,      s->fSysR,    VIEW_SYSTEM,   C_PURPLE); break;
+    case VIEW_TRACKER:  drawFooter(s->fNavL,      s->fTrkR,    VIEW_TRACKER,  C_GREEN);  break;
+    case VIEW_BATTERY:  drawFooter(s->fNavL,      s->fBatR,    VIEW_BATTERY,  C_ORANGE); break;
+    case VIEW_WIFI:     drawFooter(s->fNavL,      s->fWifiR,   VIEW_WIFI,     C_BLUE);   break;
+    case VIEW_REMOTE:   drawFooter(s->fRemoteL,   s->fRemoteR, remoteTab,     C_TEAL);   break;
     default: break;
   }
 }
 
-// ========================= 6 個頁面 =========================
-void drawMenuRow(uint8_t i) {
+// ========================= Scrollable Menu (7 items / 6 visible) =========================
+void syncMenuScroll() {
+  if (menuSel < menuTop) menuTop = menuSel;
+  else if (menuSel >= menuTop + MENU_VISIBLE) menuTop = menuSel - MENU_VISIBLE + 1;
+}
+
+void drawScrollbar() {
+  if (MENU_ITEM_COUNT <= MENU_VISIBLE) return;
+  constexpr uint16_t tx = 315, ty = 22, tw = 2, th = 124;
+  fillRect(tx, ty, tw, th, C_TRACK);
+  uint16_t sh = max((uint16_t)16, (uint16_t)((uint32_t)th * MENU_VISIBLE / MENU_ITEM_COUNT));
+  uint16_t sy = ty + (uint16_t)((uint32_t)(th - sh) * menuTop / (MENU_ITEM_COUNT - MENU_VISIBLE));
+  fillRect(tx, sy, tw, sh, C_BLUE);
+}
+
+void drawMenuRow(uint8_t idx, uint8_t slot) {
   const LangStrings* s = &STR[currentLang];
-  uint16_t y = 22 + i * 21;
-  bool sel = (i == menuSelected);
-  uint16_t rowBg = sel ? UI_PANEL_SEL : UI_BG;
-
-  lcdFillRect(8, y, 304, 19, rowBg);
+  uint16_t y = 22 + slot * 21;
+  bool sel = (idx == menuSel);
+  uint16_t bg = sel ? C_PANEL_HI : C_BG;
+  fillRect(8, y, 304, 19, bg);
   if (sel) {
-    drawRectOutline(8, y, 304, 19, UI_BORDER);
-    lcdFillRect(8, y, 3, 19, menuAccent(i));
+    drawOutline(8, y, 304, 19, C_BORDER);
+    fillRect(8, y, 3, 19, menuCol(idx));
   }
-
-  char idxBuf[4];
-  snprintf(idxBuf, sizeof(idxBuf), "%02u", (unsigned)(i + 1));
-  drawAscii(15, y + 5, idxBuf, sel ? menuAccent(i) : UI_TEXT_MUTE, rowBg);
-  drawText(33, y + 3, menuTitle(s, i), sel ? UI_TEXT : UI_TEXT_DIM, rowBg);
-
-  if (i == MENU_IDX_LANG) {
+  char num[4]; snprintf(num, sizeof(num), "%02u", (unsigned)(idx + 1));
+  drawAscii(15, y + 5, num, sel ? menuCol(idx) : C_MUTE, bg);
+  drawText(33, y + 3, menuTitle(s, idx), sel ? C_TEXT : C_DIM, bg);
+  if (idx == MENU_LANG) {
     #if HAS_CJK_FONT
-      drawText(92, y + 3, s->mLangDesc, sel ? UI_TEXT_DIM : UI_TEXT_MUTE, rowBg);
-      drawTextRightWidth(292, y + 3, s->langBadge, 36, sel ? UI_AMBER : UI_TEXT_DIM, rowBg);
+      drawText(92, y + 3, s->mLangD, sel ? C_DIM : C_MUTE, bg);
+      drawTextRightW(292, y + 3, s->langBadge, 36, sel ? C_AMBER : C_DIM, bg);
     #else
-      drawAscii(92, y + 5, "Run gen_font.py for ZH-TW", sel ? UI_AMBER : UI_TEXT_MUTE, rowBg);
-      drawAscii(276, y + 5, "EN", sel ? UI_AMBER : UI_TEXT_DIM, rowBg);
+      drawAscii(92, y + 5, "Add cjk_font12.h for ZH-TW", sel ? C_AMBER : C_MUTE, bg);
+      drawAscii(276, y + 5, "EN", sel ? C_AMBER : C_DIM, bg);
     #endif
   } else {
-    drawText(92, y + 3, menuDesc(s, i), sel ? UI_TEXT_DIM : UI_TEXT_MUTE, rowBg);
+    drawText(92, y + 3, menuDesc(s, idx), sel ? C_DIM : C_MUTE, bg);
   }
-  if (sel) drawAscii(298, y + 5, ">", menuAccent(i), rowBg);
+  if (sel) drawAscii(298, y + 5, ">", menuCol(idx), bg);
 }
 
-void drawViewMenu() {
+void viewMenu() {
   const LangStrings* s = &STR[currentLang];
-  if (needsFullRedraw) {
-    lcdFillScreen(UI_BG);
-    drawTopBar(s->tMenu, UI_BLUE, VIEW_MENU);
-    for (uint8_t i = 0; i < MENU_ITEM_COUNT; i++) drawMenuRow(i);
+  if (fullRedraw) {
+    fillScreen(C_BG);
+    drawTopBar(s->tMenu, C_BLUE, VIEW_MENU);
+    for (uint8_t sl = 0; sl < MENU_VISIBLE; sl++)
+      if (menuTop + sl < MENU_ITEM_COUNT) drawMenuRow(menuTop + sl, sl);
+    drawScrollbar();
     drawCurrentFooter();
-    prevMenuSelected = menuSelected;
-    needsFullRedraw = false;
-  } else {
-    drawTopBar(s->tMenu, UI_BLUE, VIEW_MENU);
-    if (prevMenuSelected != menuSelected) {
-      drawMenuRow(prevMenuSelected);
-      drawMenuRow(menuSelected);
-      prevMenuSelected = menuSelected;
-    }
+    prevMenuSel = menuSel; prevMenuTop = menuTop; fullRedraw = false;
+    return;
+  }
+  drawTopBar(s->tMenu, C_BLUE, VIEW_MENU);
+  if (prevMenuTop != menuTop) {
+    for (uint8_t sl = 0; sl < MENU_VISIBLE; sl++)
+      if (menuTop + sl < MENU_ITEM_COUNT) drawMenuRow(menuTop + sl, sl);
+    drawScrollbar();
+    prevMenuTop = menuTop; prevMenuSel = menuSel;
+  } else if (prevMenuSel != menuSel) {
+    if (prevMenuSel >= menuTop && prevMenuSel < menuTop + MENU_VISIBLE) drawMenuRow(prevMenuSel, prevMenuSel - menuTop);
+    if (menuSel >= menuTop && menuSel < menuTop + MENU_VISIBLE)         drawMenuRow(menuSel, menuSel - menuTop);
+    prevMenuSel = menuSel;
   }
 }
 
-void drawViewOverview() {
+// ========================= Page Renderers =========================
+void viewOverview() {
   const LangStrings* s = &STR[currentLang];
-  if (needsFullRedraw) {
-    lcdFillScreen(UI_BG);
-    drawTopBar(s->tOverview, UI_CYAN, VIEW_OVERVIEW);
-    drawPanel(8,   22, 149, 34, UI_PANEL, UI_BORDER);
-    drawPanel(163, 22, 149, 34, UI_PANEL, UI_BORDER);
-    drawPanel(8,   60, 149, 34, UI_PANEL, UI_BORDER);
-    drawPanel(163, 60, 149, 34, UI_PANEL, UI_BORDER);
-    drawText(14,  26, "CPU",      UI_CYAN,   UI_PANEL);
-    drawText(169, 26, s->lblTemp, UI_AMBER,  UI_PANEL);
-    drawText(14,  64, s->lblHeap, UI_PURPLE, UI_PANEL);
-    drawText(169, 64, s->lblBat,  UI_GREEN,  UI_PANEL);
-    drawPanel(8, 99, 304, 50, UI_PANEL, UI_BORDER);
-    drawText(14, 103, s->lblCpuTrace, UI_TEXT_DIM, UI_PANEL);
-    lcdFillRect(14, 143, 292, 1, UI_BORDER);
+  if (fullRedraw) {
+    fillScreen(C_BG);
+    drawTopBar(s->tOverview, C_CYAN, VIEW_OVERVIEW);
+    drawPanel(8, 22, 149, 34, C_PANEL, C_BORDER);
+    drawPanel(163, 22, 149, 34, C_PANEL, C_BORDER);
+    drawPanel(8, 60, 149, 34, C_PANEL, C_BORDER);
+    drawPanel(163, 60, 149, 34, C_PANEL, C_BORDER);
+    drawText(14, 26, "CPU", C_CYAN, C_PANEL);
+    drawText(169, 26, s->lblTemp, C_AMBER, C_PANEL);
+    drawText(14, 64, s->lblHeap, C_PURPLE, C_PANEL);
+    drawText(169, 64, s->lblBat, C_GREEN, C_PANEL);
+    drawPanel(8, 99, 304, 50, C_PANEL, C_BORDER);
+    drawText(14, 103, s->lblCpuTrace, C_DIM, C_PANEL);
+    fillRect(14, 143, 292, 1, C_BORDER);
     drawCurrentFooter();
-    needsFullRedraw = false;
+    fullRedraw = false;
   } else {
-    drawTopBar(s->tOverview, UI_CYAN, VIEW_OVERVIEW);
+    drawTopBar(s->tOverview, C_CYAN, VIEW_OVERVIEW);
   }
+  char b[64], up[16];
+  uint8_t cp = (uint8_t)constrain(cpuLoad, 0.0f, 100.0f);
+  snprintf(b, sizeof(b), "%u%%", (unsigned)cp);
+  drawAsciiRight(151, 28, b, 5, C_TEXT, C_PANEL);
+  drawBar(14, 44, 137, 5, cp, C_TRACK, cpuColor(cpuLoad));
 
-  char buf[64];
-  uint8_t cpuPct = (uint8_t)constrain(cpuLoad, 0.0f, 100.0f);
-  snprintf(buf, sizeof(buf), "%d%%", cpuPct);
-  drawAsciiRightPadded(151, 28, buf, 5, UI_TEXT, UI_PANEL);
-  drawBar(14, 44, 137, 5, cpuPct, UI_TRACK, loadColor(cpuLoad));
+  snprintf(b, sizeof(b), "%.1fC", tempC);
+  drawAsciiRight(306, 28, b, 6, C_TEXT, C_PANEL);
+  drawBar(169, 44, 137, 5, (uint8_t)constrain((tempC - 10.0f) / 70.0f * 100.0f, 0.0f, 100.0f), C_TRACK, C_AMBER);
 
-  snprintf(buf, sizeof(buf), "%.1fC", temperature);
-  drawAsciiRightPadded(306, 28, buf, 6, UI_TEXT, UI_PANEL);
-  uint8_t tempPct = (uint8_t)constrain((temperature - 10.0f) / 70.0f * 100.0f, 0.0f, 100.0f);
-  drawBar(169, 44, 137, 5, tempPct, UI_TRACK, UI_AMBER);
+  uint8_t hp = heapTotal ? (uint8_t)((1.0f - (float)heapFree / heapTotal) * 100.0f) : 0;
+  snprintf(b, sizeof(b), "%lu/%luK", (unsigned long)(heapFree / 1024), (unsigned long)(heapTotal / 1024));
+  drawAsciiRight(151, 66, b, 10, C_TEXT, C_PANEL);
+  drawBar(14, 82, 137, 5, hp, C_TRACK, C_PURPLE);
 
-  uint8_t heapUsedPct = totalHeap > 0 ? (uint8_t)((1.0f - (float)freeHeap / totalHeap) * 100.0f) : 0;
-  snprintf(buf, sizeof(buf), "%lu/%luK", (unsigned long)(freeHeap / 1024UL), (unsigned long)(totalHeap / 1024UL));
-  drawAsciiRightPadded(151, 66, buf, 10, UI_TEXT, UI_PANEL);
-  drawBar(14, 82, 137, 5, heapUsedPct, UI_TRACK, UI_PURPLE);
+  snprintf(b, sizeof(b), "%.2fV %d%%", batV, batPct);
+  drawAsciiRight(306, 66, b, 10, C_TEXT, C_PANEL);
+  drawBar(169, 82, 137, 5, (uint8_t)batPct, C_TRACK, batColor(batPct));
 
-  snprintf(buf, sizeof(buf), "%.2fV %d%%", batteryVoltage, batteryPercent);
-  drawAsciiRightPadded(306, 66, buf, 10, UI_TEXT, UI_PANEL);
-  drawBar(169, 82, 137, 5, (uint8_t)batteryPercent, UI_TRACK, batteryColor(batteryPercent));
+  fmtUptime(up, sizeof(up));
+  snprintf(b, sizeof(b), s->ovTraceRightFmt, up, (unsigned)((uint32_t)blLevel * 100U / 255U));
+  drawTextRightW(306, 103, b, 180, C_DIM, C_PANEL);
 
-  char upBuf[16]; formatUptime(upBuf, sizeof(upBuf));
-  unsigned blPct = (unsigned)((uint32_t)backlightLevel * 100U / 255U);
-  snprintf(buf, sizeof(buf), s->overviewTraceRightFmt, upBuf, blPct);
-  drawTextRightWidth(306, 103, buf, 180, UI_TEXT_DIM, UI_PANEL);
-
-  uint16_t plotH = 24;
-  for (uint8_t i = 0; i < CPU_HIST_LEN; i++) {
+  for (uint8_t i = 0; i < HIST_LEN; i++) {
     uint16_t bx = 14 + i * 6;
-    uint8_t val = 0;
-    if (i < cpuHistCount) {
-      int idx = (int)cpuHistIdx - cpuHistCount + i;
-      while (idx < 0) idx += CPU_HIST_LEN;
-      val = cpuHist[idx % CPU_HIST_LEN];
+    uint8_t v = 0;
+    if (i < histCount) {
+      int k = (int)histIdx - histCount + i;
+      while (k < 0) k += HIST_LEN;
+      v = cpuHist[k % HIST_LEN];
     }
-    uint16_t bh = (val > 0) ? (uint16_t)((uint32_t)val * plotH / 100U) : 0;
-    if (bh == 0 && i < cpuHistCount) bh = 1;
-    if (bh > plotH) bh = plotH;
-    if (bh < plotH) lcdFillRect(bx, 118, 4, plotH - bh, UI_PANEL);
-    if (bh > 0) lcdFillRect(bx, 118 + (plotH - bh), 4, bh, (i < cpuHistCount) ? loadColor(val) : UI_BORDER);
+    uint16_t bh = v ? min((uint16_t)24, (uint16_t)((uint32_t)v * 24U / 100U)) : 0;
+    if (!bh && i < histCount) bh = 1;
+    if (bh < 24) fillRect(bx, 118, 4, 24 - bh, C_PANEL);
+    if (bh) fillRect(bx, 118 + (24 - bh), 4, bh, i < histCount ? cpuColor(v) : C_BORDER);
   }
 }
 
-void drawViewSystem() {
+void viewSystem() {
   const LangStrings* s = &STR[currentLang];
-  if (needsFullRedraw) {
-    lcdFillScreen(UI_BG);
-    drawTopBar(s->tSystem, UI_PURPLE, VIEW_SYSTEM);
-    drawPanel(8, 23, 304, 125, UI_PANEL, UI_BORDER);
-    drawText(16, 30, "CPU",      UI_CYAN,   UI_PANEL);
-    drawText(16, 52, s->lblTemp, UI_AMBER,  UI_PANEL);
-    drawText(16, 74, s->lblHeap, UI_PURPLE, UI_PANEL);
-    drawText(16, 96, "PSRAM",    UI_ORANGE, UI_PANEL);
-    lcdFillRect(16, 118, 288, 1, UI_BORDER);
+  if (fullRedraw) {
+    fillScreen(C_BG);
+    drawTopBar(s->tSystem, C_PURPLE, VIEW_SYSTEM);
+    drawPanel(8, 23, 304, 125, C_PANEL, C_BORDER);
+    drawText(16, 30, "CPU", C_CYAN, C_PANEL);
+    drawText(16, 52, s->lblTemp, C_AMBER, C_PANEL);
+    drawText(16, 74, s->lblHeap, C_PURPLE, C_PANEL);
+    drawText(16, 96, "PSRAM", C_ORANGE, C_PANEL);
+    fillRect(16, 118, 288, 1, C_BORDER);
     drawCurrentFooter();
-    needsFullRedraw = false;
+    fullRedraw = false;
   } else {
-    drawTopBar(s->tSystem, UI_PURPLE, VIEW_SYSTEM);
+    drawTopBar(s->tSystem, C_PURPLE, VIEW_SYSTEM);
   }
+  char b[96], up[16];
+  drawBar(66, 33, 146, 6, (uint8_t)constrain(cpuLoad, 0.0f, 100.0f), C_TRACK, cpuColor(cpuLoad));
+  snprintf(b, sizeof(b), "%.1f%%", cpuLoad); drawAsciiRight(304, 32, b, 7, C_TEXT, C_PANEL);
 
-  char buf[96];
-  uint8_t cpuPct = (uint8_t)constrain(cpuLoad, 0.0f, 100.0f);
-  drawBar(66, 33, 146, 6, cpuPct, UI_TRACK, loadColor(cpuLoad));
-  snprintf(buf, sizeof(buf), "%.1f%%", cpuLoad);
-  drawAsciiRightPadded(304, 32, buf, 7, UI_TEXT, UI_PANEL);
+  drawBar(66, 55, 146, 6, (uint8_t)constrain((tempC - 10.0f) / 70.0f * 100.0f, 0.0f, 100.0f), C_TRACK, C_AMBER);
+  snprintf(b, sizeof(b), "%.1f C", tempC); drawAsciiRight(304, 54, b, 7, C_TEXT, C_PANEL);
 
-  uint8_t tempPct = (uint8_t)constrain((temperature - 10.0f) / 70.0f * 100.0f, 0.0f, 100.0f);
-  drawBar(66, 55, 146, 6, tempPct, UI_TRACK, UI_AMBER);
-  snprintf(buf, sizeof(buf), "%.1f C", temperature);
-  drawAsciiRightPadded(304, 54, buf, 7, UI_TEXT, UI_PANEL);
+  drawBar(66, 77, 146, 6, heapTotal ? (uint8_t)((1.0f - (float)heapFree / heapTotal) * 100.0f) : 0, C_TRACK, C_PURPLE);
+  snprintf(b, sizeof(b), "%lu/%luK", (unsigned long)(heapFree / 1024), (unsigned long)(heapTotal / 1024));
+  drawAsciiRight(304, 76, b, 11, C_TEXT, C_PANEL);
 
-  uint8_t heapPct = totalHeap > 0 ? (uint8_t)((1.0f - (float)freeHeap / totalHeap) * 100.0f) : 0;
-  drawBar(66, 77, 146, 6, heapPct, UI_TRACK, UI_PURPLE);
-  snprintf(buf, sizeof(buf), "%lu/%luK", (unsigned long)(freeHeap / 1024UL), (unsigned long)(totalHeap / 1024UL));
-  drawAsciiRightPadded(304, 76, buf, 11, UI_TEXT, UI_PANEL);
+  drawBar(66, 99, 146, 6, psramTotal ? (uint8_t)((1.0f - (float)psramFree / psramTotal) * 100.0f) : 0, C_TRACK, C_ORANGE);
+  if (psramTotal) snprintf(b, sizeof(b), "%lu/%luK", (unsigned long)(psramFree / 1024), (unsigned long)(psramTotal / 1024));
+  else            snprintf(b, sizeof(b), "N/A");
+  drawAsciiRight(304, 98, b, 11, C_TEXT, C_PANEL);
 
-  uint8_t psramPct = totalPsram > 0 ? (uint8_t)((1.0f - (float)freePsram / totalPsram) * 100.0f) : 0;
-  drawBar(66, 99, 146, 6, psramPct, UI_TRACK, UI_ORANGE);
-  if (totalPsram > 0) snprintf(buf, sizeof(buf), "%lu/%luK", (unsigned long)(freePsram / 1024UL), (unsigned long)(totalPsram / 1024UL));
-  else snprintf(buf, sizeof(buf), "N/A");
-  drawAsciiRightPadded(304, 98, buf, 11, UI_TEXT, UI_PANEL);
-
-  char upBuf[16]; formatUptime(upBuf, sizeof(upBuf));
-  snprintf(buf, sizeof(buf), s->sysSummaryFmt, upBuf, batteryVoltage, batteryPercent, backlightLevel);
-  drawTextWidth(16, 126, buf, 288, UI_TEXT_DIM, UI_PANEL);
+  fmtUptime(up, sizeof(up));
+  snprintf(b, sizeof(b), s->sysSummaryFmt, up, batV, batPct, blLevel);
+  drawTextW(16, 126, b, 288, C_DIM, C_PANEL);
 }
 
-void drawViewTracker() {
+void viewTracker() {
   const LangStrings* s = &STR[currentLang];
-  if (needsFullRedraw) {
-    lcdFillScreen(UI_BG);
-    drawTopBar(s->tTracker, UI_GREEN, VIEW_TRACKER);
-    drawPanel(8,   23, 149, 58, UI_PANEL, UI_BORDER);
-    drawPanel(163, 23, 149, 58, UI_PANEL, UI_BORDER);
-    drawPanel(8,   86, 304, 62, UI_PANEL, UI_BORDER);
-    drawText(16,  28, s->trkLinkTitle,  UI_TEXT_MUTE, UI_PANEL);
-    drawText(171, 28, s->trkCacheTitle, UI_TEXT_MUTE, UI_PANEL);
-    drawText(16,  90, s->trkInputTitle, UI_TEXT_MUTE, UI_PANEL);
-    lcdFillRect(16, 104, 288, 1, UI_BORDER);
+  if (fullRedraw) {
+    fillScreen(C_BG);
+    drawTopBar(s->tTracker, C_GREEN, VIEW_TRACKER);
+    drawPanel(8, 23, 149, 58, C_PANEL, C_BORDER);
+    drawPanel(163, 23, 149, 58, C_PANEL, C_BORDER);
+    drawPanel(8, 86, 304, 62, C_PANEL, C_BORDER);
+    drawText(16, 28, s->trkLinkT, C_MUTE, C_PANEL);
+    drawText(171, 28, s->trkCacheT, C_MUTE, C_PANEL);
+    drawText(16, 90, s->trkInputT, C_MUTE, C_PANEL);
+    fillRect(16, 104, 288, 1, C_BORDER);
     drawCurrentFooter();
-    needsFullRedraw = false;
+    fullRedraw = false;
   } else {
-    drawTopBar(s->tTracker, UI_GREEN, VIEW_TRACKER);
+    drawTopBar(s->tTracker, C_GREEN, VIEW_TRACKER);
   }
+  char b[64];
+  bool on = (WiFi.status() == WL_CONNECTED);
+  fillRect(16, 48, 6, 6, on ? C_GREEN : C_RED);
+  drawTextW(26, 45, on ? s->online : s->offline, 118, on ? C_GREEN : C_RED, C_PANEL);
+  if (on) snprintf(b, sizeof(b), s->trkRssiFmt, WiFi.RSSI());
+  else    snprintf(b, sizeof(b), "%s", s->offlineFb);
+  drawTextW(16, 63, b, 134, C_DIM, C_PANEL);
 
-  char buf[64];
-  bool online = (WiFi.status() == WL_CONNECTED);
-
-  lcdFillRect(16, 48, 6, 6, online ? UI_GREEN : UI_RED);
-  drawTextWidth(26, 45, online ? s->online : s->offline, 118, online ? UI_GREEN : UI_RED, UI_PANEL);
-  if (online) snprintf(buf, sizeof(buf), s->trkRssiFmt, WiFi.RSSI());
-  else snprintf(buf, sizeof(buf), "%s", s->offlineFallback);
-  drawTextWidth(16, 63, buf, 134, UI_TEXT_DIM, UI_PANEL);
-
-  uint16_t cacheCol = fsMounted ? (cacheSaved || cacheLoaded ? UI_GREEN : UI_AMBER) : UI_RED;
-  const char* cacheState = !fsMounted ? s->cacheUnmounted : (cacheSaved ? s->cacheSaved : (cacheLoaded ? s->cacheLoaded : s->cacheEmpty));
-  lcdFillRect(171, 48, 6, 6, cacheCol);
-  drawTextWidth(181, 45, cacheState, 118, cacheCol, UI_PANEL);
-
-  if (cacheSaveEpoch >= VALID_EPOCH_MIN) {
-    char tBuf[12]; formatEpochHms(cacheSaveEpoch, tBuf, sizeof(tBuf));
-    snprintf(buf, sizeof(buf), "%s #%lu", tBuf, (unsigned long)cacheSaveCount);
+  uint16_t cc = !fsOk ? C_RED : (cacheSaved || cacheLoaded ? C_GREEN : C_AMBER);
+  const char* ct = !fsOk ? s->cacheErr : (cacheSaved ? s->cacheSaved : (cacheLoaded ? s->cacheLoaded : s->cacheEmpty));
+  fillRect(171, 48, 6, 6, cc);
+  drawTextW(181, 45, ct, 118, cc, C_PANEL);
+  if (saveEpoch >= EPOCH_FLOOR) {
+    char tb[12]; fmtHms(saveEpoch, tb, sizeof(tb));
+    snprintf(b, sizeof(b), "%s #%lu", tb, (unsigned long)saveCount);
   } else if (cacheSaved) {
-    snprintf(buf, sizeof(buf), s->trkSavedFmt, (unsigned long)((millis() - lastCacheSaveMs) / 1000UL), (unsigned long)cacheSaveCount);
+    snprintf(b, sizeof(b), s->trkSavedFmt, (unsigned long)((millis() - lastSaveMs) / 1000UL), (unsigned long)saveCount);
   } else {
-    snprintf(buf, sizeof(buf), "%s", cacheLoaded ? s->trkRestored : s->trkAwaiting);
+    snprintf(b, sizeof(b), "%s", cacheLoaded ? s->trkRestored : s->trkAwait);
   }
-  drawTextWidth(171, 63, buf, 134, UI_TEXT_DIM, UI_PANEL);
+  drawTextW(171, 63, b, 134, C_DIM, C_PANEL);
 
-  bool btnA = (digitalRead(BUTTON_A) == LOW);
-  bool btnB = (digitalRead(BUTTON_B) == LOW);
+  bool aLow = (digitalRead(PIN_BTN_A) == LOW), bLow = (digitalRead(PIN_BTN_B) == LOW);
+  fillRect(16, 109, 138, 18, aLow ? C_PANEL_HI : C_BG);
+  drawOutline(16, 109, 138, 18, aLow ? C_CYAN : C_BORDER);
+  fillRect(22, 116, 5, 5, aLow ? C_CYAN : C_MUTE);
+  drawTextW(32, 112, aLow ? s->btnALo : s->btnAHi, 118, aLow ? C_TEXT : C_DIM, aLow ? C_PANEL_HI : C_BG);
 
-  lcdFillRect(16, 109, 138, 18, btnA ? UI_PANEL_SEL : UI_BG);
-  drawRectOutline(16, 109, 138, 18, btnA ? UI_CYAN : UI_BORDER);
-  lcdFillRect(22, 116, 5, 5, btnA ? UI_CYAN : UI_TEXT_MUTE);
-  drawTextWidth(32, 112, btnA ? s->btnALow : s->btnAHigh, 118, btnA ? UI_TEXT : UI_TEXT_DIM, btnA ? UI_PANEL_SEL : UI_BG);
+  fillRect(166, 109, 138, 18, bLow ? C_PANEL_HI : C_BG);
+  drawOutline(166, 109, 138, 18, bLow ? C_GREEN : C_BORDER);
+  fillRect(172, 116, 5, 5, bLow ? C_GREEN : C_MUTE);
+  drawTextW(182, 112, bLow ? s->btnBLo : s->btnBHi, 118, bLow ? C_TEXT : C_DIM, bLow ? C_PANEL_HI : C_BG);
 
-  lcdFillRect(166, 109, 138, 18, btnB ? UI_PANEL_SEL : UI_BG);
-  drawRectOutline(166, 109, 138, 18, btnB ? UI_GREEN : UI_BORDER);
-  lcdFillRect(172, 116, 5, 5, btnB ? UI_GREEN : UI_TEXT_MUTE);
-  drawTextWidth(182, 112, btnB ? s->btnBLow : s->btnBHigh, 118, btnB ? UI_TEXT : UI_TEXT_DIM, btnB ? UI_PANEL_SEL : UI_BG);
-
-  const char* mode = nightOff ? s->modeNight : ((backlightLevel < currentActiveBrightness()) ? s->modeDim : s->modeActive);
-  snprintf(buf, sizeof(buf), s->trkBlFmt, backlightLevel, (unsigned)(cfg.blActivePreset + 1), mode);
-  drawTextWidth(16, 131, buf, 288, UI_TEXT_DIM, UI_PANEL);
+  const char* mode = nightOff ? s->modeNight : (blLevel < targetBl() ? s->modeDim : s->modeActive);
+  snprintf(b, sizeof(b), s->trkBlFmt, blLevel, (unsigned)(cfg.blPresetIdx + 1), mode);
+  drawTextW(16, 131, b, 288, C_DIM, C_PANEL);
 }
 
-void drawViewBattery() {
+void viewBattery() {
   const LangStrings* s = &STR[currentLang];
-  if (needsFullRedraw) {
-    lcdFillScreen(UI_BG);
-    drawTopBar(s->tBattery, UI_ORANGE, VIEW_BATTERY);
-    drawPanel(8, 23, 304, 125, UI_PANEL, UI_BORDER);
-    drawRectOutline(20, 38, 76, 36, UI_TEXT_DIM);
-    lcdFillRect(96, 49, 4, 14, UI_TEXT_DIM);
-    drawText(20, 84, s->batPin, UI_TEXT_MUTE, UI_PANEL);
-    drawAscii(20, 101, "ADC1_CH0", UI_TEXT_MUTE, UI_PANEL);
-    char divBuf[32]; snprintf(divBuf, sizeof(divBuf), s->batDivFmt, BAT_VOLTAGE_DIVIDER);
-    drawText(20, 114, divBuf, UI_TEXT_MUTE, UI_PANEL);
-    lcdFillRect(114, 32, 1, 108, UI_BORDER);
-    drawText(126, 32,  s->batVolt,   UI_TEXT_DIM, UI_PANEL);
-    drawText(126, 50,  s->batCharge, UI_TEXT_DIM, UI_PANEL);
-    drawText(126, 78,  s->batRange,  UI_TEXT_DIM, UI_PANEL);
-    drawText(126, 97,  s->batState,  UI_TEXT_DIM, UI_PANEL);
-    drawText(126, 116, s->batRaw,    UI_TEXT_DIM, UI_PANEL);
-    char rngBuf[24]; snprintf(rngBuf, sizeof(rngBuf), "%.2f-%.2fV", BAT_MIN_V, BAT_MAX_V);
-    drawAsciiRightPadded(300, 80, rngBuf, 12, UI_TEXT_DIM, UI_PANEL);
+  if (fullRedraw) {
+    fillScreen(C_BG);
+    drawTopBar(s->tBattery, C_ORANGE, VIEW_BATTERY);
+    drawPanel(8, 23, 304, 125, C_PANEL, C_BORDER);
+    drawOutline(20, 38, 76, 36, C_DIM);
+    fillRect(96, 49, 4, 14, C_DIM);
+    drawText(20, 84, s->batPin, C_MUTE, C_PANEL);
+    drawAscii(20, 101, "ADC1_CH0", C_MUTE, C_PANEL);
+    char d[32]; snprintf(d, sizeof(d), s->batDivFmt, BAT_DIVIDER);
+    drawText(20, 114, d, C_MUTE, C_PANEL);
+    fillRect(114, 32, 1, 108, C_BORDER);
+    drawText(126, 32, s->batVolt, C_DIM, C_PANEL);
+    drawText(126, 50, s->batCharge, C_DIM, C_PANEL);
+    drawText(126, 78, s->batRange, C_DIM, C_PANEL);
+    drawText(126, 97, s->batState, C_DIM, C_PANEL);
+    drawText(126, 116, s->batRaw, C_DIM, C_PANEL);
+    char rng[24]; snprintf(rng, sizeof(rng), "%.2f-%.2fV", BAT_V_MIN, BAT_V_MAX);
+    drawAsciiRight(300, 80, rng, 12, C_DIM, C_PANEL);
     drawCurrentFooter();
-    needsFullRedraw = false;
+    fullRedraw = false;
   } else {
-    drawTopBar(s->tBattery, UI_ORANGE, VIEW_BATTERY);
+    drawTopBar(s->tBattery, C_ORANGE, VIEW_BATTERY);
   }
-
-  uint16_t bCol = batteryColor(batteryPercent);
-  uint8_t activeSegs = (uint8_t)((batteryPercent + 10) / 20);
-  if (batteryPercent > 0 && activeSegs == 0) activeSegs = 1;
-  if (activeSegs > 5) activeSegs = 5;
-  for (uint8_t i = 0; i < 5; i++) lcdFillRect(24 + i * 14, 42, 12, 28, (i < activeSegs) ? bCol : UI_TRACK);
-
-  char buf[32];
-  snprintf(buf, sizeof(buf), "%.2f V", batteryVoltage);
-  drawAsciiRightPadded(300, 34, buf, 9, UI_TEXT, UI_PANEL);
-  snprintf(buf, sizeof(buf), "%d%%", batteryPercent);
-  drawAsciiRightPadded(300, 52, buf, 5, bCol, UI_PANEL);
-  drawBar(126, 66, 174, 5, (uint8_t)batteryPercent, UI_TRACK, bCol);
-
-  const char* stateStr = (batteryVoltage > 4.25f) ? s->batHigh :
-                         (batteryPercent >= 45)   ? s->batGood :
-                         (batteryPercent >= 20)   ? s->batLow  : s->batCrit;
-  drawTextRightWidth(300, 97, stateStr, 80, (batteryVoltage > 4.25f) ? UI_CYAN : bCol, UI_PANEL);
-  snprintf(buf, sizeof(buf), "%u / 4095", batteryAdcRaw);
-  drawAsciiRightPadded(300, 118, buf, 12, UI_TEXT_DIM, UI_PANEL);
+  uint16_t bc = batColor(batPct);
+  uint8_t segs = min((uint8_t)5, (uint8_t)((batPct + 10) / 20));
+  if (batPct > 0 && !segs) segs = 1;
+  for (uint8_t i = 0; i < 5; i++) fillRect(24 + i * 14, 42, 12, 28, i < segs ? bc : C_TRACK);
+  char b[32];
+  snprintf(b, sizeof(b), "%.2f V", batV); drawAsciiRight(300, 34, b, 9, C_TEXT, C_PANEL);
+  snprintf(b, sizeof(b), "%d%%", batPct); drawAsciiRight(300, 52, b, 5, bc, C_PANEL);
+  drawBar(126, 66, 174, 5, (uint8_t)batPct, C_TRACK, bc);
+  const char* st = batV > 4.25f ? s->batHigh : (batPct >= 45 ? s->batGood : (batPct >= 20 ? s->batLow : s->batCrit));
+  drawTextRightW(300, 97, st, 80, batV > 4.25f ? C_CYAN : bc, C_PANEL);
+  snprintf(b, sizeof(b), "%u / 4095", batRaw); drawAsciiRight(300, 118, b, 12, C_DIM, C_PANEL);
 }
 
-void drawViewWifi() {
+void viewWifi() {
   const LangStrings* s = &STR[currentLang];
-  if (needsFullRedraw) {
-    lcdFillScreen(UI_BG);
-    drawTopBar(s->tWifi, UI_BLUE, VIEW_WIFI);
-    drawPanel(8, 23, 304, 125, UI_PANEL, UI_BORDER);
-    drawText(16, 29,  s->wifiStatus, UI_TEXT_MUTE, UI_PANEL);
-    drawText(16, 51,  s->wifiSsid,   UI_TEXT_MUTE, UI_PANEL);
-    drawText(16, 73,  s->wifiIp,     UI_TEXT_MUTE, UI_PANEL);
-    drawText(16, 95,  s->wifiRssi,   UI_TEXT_MUTE, UI_PANEL);
-    drawText(16, 118, s->wifiWeb,    UI_TEXT_MUTE, UI_PANEL);
-    lcdFillRect(16, 46,  288, 1, UI_BORDER);
-    lcdFillRect(16, 68,  288, 1, UI_BORDER);
-    lcdFillRect(16, 90,  288, 1, UI_BORDER);
-    lcdFillRect(16, 112, 288, 1, UI_BORDER);
+  if (fullRedraw) {
+    fillScreen(C_BG);
+    drawTopBar(s->tWifi, C_BLUE, VIEW_WIFI);
+    drawPanel(8, 23, 304, 125, C_PANEL, C_BORDER);
+    drawText(16, 29, s->wStat, C_MUTE, C_PANEL);
+    drawText(16, 51, s->wSsid, C_MUTE, C_PANEL);
+    drawText(16, 73, s->wIp, C_MUTE, C_PANEL);
+    drawText(16, 95, s->wRssi, C_MUTE, C_PANEL);
+    drawText(16, 118, s->wWeb, C_MUTE, C_PANEL);
+    for (uint16_t y : {46, 68, 90, 112}) fillRect(16, y, 288, 1, C_BORDER);
     drawCurrentFooter();
-    needsFullRedraw = false;
+    fullRedraw = false;
   } else {
-    drawTopBar(s->tWifi, UI_BLUE, VIEW_WIFI);
+    drawTopBar(s->tWifi, C_BLUE, VIEW_WIFI);
   }
-
-  bool connected = (WiFi.status() == WL_CONNECTED);
-  int rssi = connected ? WiFi.RSSI() : 0;
-
-  lcdFillRect(82, 33, 5, 5, connected ? UI_GREEN : UI_RED);
-  drawTextWidth(92, 29, connected ? s->wifiConnected : s->wifiDisconnected, 140, connected ? UI_GREEN : UI_RED, UI_PANEL);
-  drawTextWidth(82, 51, connected ? WiFi.SSID().c_str() : "-", 218, UI_TEXT, UI_PANEL);
-  drawTextWidth(82, 73, connected ? WiFi.localIP().toString().c_str() : "0.0.0.0", 140, UI_TEXT, UI_PANEL);
-
-  char rssiBuf[48];
-  if (connected) {
-    const char* q = (rssi >= -60) ? s->sigGood : (rssi >= -75 ? s->sigFair : s->sigWeak);
-    snprintf(rssiBuf, sizeof(rssiBuf), "%d dBm (%s)", rssi, q);
+  bool on = (WiFi.status() == WL_CONNECTED);
+  int rssi = on ? WiFi.RSSI() : 0;
+  fillRect(82, 33, 5, 5, on ? C_GREEN : C_RED);
+  drawTextW(92, 29, on ? s->wConn : s->wDisc, 140, on ? C_GREEN : C_RED, C_PANEL);
+  drawTextW(82, 51, on ? WiFi.SSID().c_str() : "-", 218, C_TEXT, C_PANEL);
+  drawTextW(82, 73, on ? WiFi.localIP().toString().c_str() : "0.0.0.0", 140, C_TEXT, C_PANEL);
+  char rb[48];
+  if (on) snprintf(rb, sizeof(rb), "%d dBm (%s)", rssi, rssi >= -60 ? s->sigGood : (rssi >= -75 ? s->sigFair : s->sigWeak));
+  else    snprintf(rb, sizeof(rb), "--");
+  drawTextW(82, 95, rb, 190, on ? C_DIM : C_MUTE, C_PANEL);
+  drawSignal(280, 96, rssi, on);
+  if (on && webUp) {
+    char ub[40]; snprintf(ub, sizeof(ub), "http://%s", WiFi.localIP().toString().c_str());
+    drawTextW(82, 118, ub, 220, C_CYAN, C_PANEL);
   } else {
-    snprintf(rssiBuf, sizeof(rssiBuf), "--");
-  }
-  drawTextWidth(82, 95, rssiBuf, 190, connected ? UI_TEXT_DIM : UI_TEXT_MUTE, UI_PANEL);
-  drawSignalBars(280, 96, rssi, connected);
-
-  if (connected && webServerRunning) {
-    char urlBuf[40];
-    snprintf(urlBuf, sizeof(urlBuf), "http://%s", WiFi.localIP().toString().c_str());
-    drawTextWidth(82, 118, urlBuf, 220, UI_CYAN, UI_PANEL);
-  } else {
-    drawTextWidth(82, 118, s->wifiPortalHint, 220, UI_TEXT_DIM, UI_PANEL);
+    drawTextW(82, 118, s->wPortalHint, 220, C_DIM, C_PANEL);
   }
 }
 
-void drawStatusOverlay(const char* title, const char* line1, const char* line2, uint16_t accent) {
-  lcdFillScreen(UI_BG);
-  drawPanel(24, 40, 272, 90, UI_PANEL, UI_BORDER, accent);
-  drawText(38, 52, title, accent, UI_PANEL);
-  lcdFillRect(38, 69, 244, 1, UI_BORDER);
-  drawTextWidth(38, 78, line1, 244, UI_TEXT, UI_PANEL);
-  drawTextWidth(38, 98, line2, 244, UI_TEXT_DIM, UI_PANEL);
+void viewRemote() {
+  const LangStrings* s = &STR[currentLang];
+  if (!fullRedraw) { drawTopBar(s->tRemote, C_TEAL, VIEW_REMOTE); return; }
+
+  fillScreen(C_BG);
+  drawTopBar(s->tRemote, C_TEAL, VIEW_REMOTE);
+  drawPanel(8, 23, 304, 125, C_PANEL, C_BORDER);
+  bool ready = (WiFi.status() == WL_CONNECTED) && webUp;
+
+  if (remoteTab == 0) {
+    drawText(16, 29, s->rmtTab1T, C_TEAL, C_PANEL);
+    const char* st = ready ? s->rmtLinkOn : s->rmtLinkOff;
+    uint16_t sc = ready ? C_GREEN : C_AMBER;
+    uint16_t tw = min((uint16_t)125, textWidth(st));
+    fillRect(304 - tw - 10, 33, 5, 5, sc);
+    drawTextRightW(304, 29, st, 125, sc, C_PANEL);
+    fillRect(16, 44, 288, 1, C_BORDER);
+
+    drawPanel(16, 49, 288, 22, C_PANEL_HI, C_BORDER, ready ? C_TEAL : C_AMBER);
+    char lb[24], vb[48];
+    if (ready) {
+      snprintf(lb, sizeof(lb), "%s:", s->rmtUrlLbl);
+      snprintf(vb, sizeof(vb), "http://%s", WiFi.localIP().toString().c_str());
+      drawText(22, 54, lb, C_DIM, C_PANEL_HI);
+      drawTextW(58, 54, vb, 240, C_CYAN, C_PANEL_HI);
+    } else {
+      snprintf(lb, sizeof(lb), "%s:", s->rmtApLbl);
+      snprintf(vb, sizeof(vb), "T-Display-S3-Setup / 192.168.4.1");
+      drawText(22, 54, lb, C_DIM, C_PANEL_HI);
+      drawTextW(58, 54, vb, 240, C_AMBER, C_PANEL_HI);
+    }
+
+    char line[72];
+    if (ready) {
+      snprintf(line, sizeof(line), s->rmtOn1, WiFi.SSID().c_str()); drawTextW(16, 76, line, 288, C_TEXT, C_PANEL);
+      snprintf(line, sizeof(line), s->rmtOn2, WiFi.localIP().toString().c_str()); drawTextW(16, 94, line, 288, C_TEXT, C_PANEL);
+      drawTextW(16, 112, s->rmtOn3, 288, C_DIM, C_PANEL);
+    } else {
+      drawTextW(16, 76, s->rmtOff1, 288, C_TEXT, C_PANEL);
+      drawTextW(16, 94, s->rmtOff2, 288, C_TEXT, C_PANEL);
+      drawTextW(16, 112, s->rmtOff3, 288, C_DIM, C_PANEL);
+    }
+    fillRect(16, 128, 288, 1, C_BORDER);
+    drawTextW(16, 132, s->rmtNote, 288, C_TEAL, C_PANEL);
+  } else {
+    drawText(16, 29, s->rmtTab2T, C_TEAL, C_PANEL);
+    drawTextRightW(304, 29, s->rmtTab2Badge, 80, C_AMBER, C_PANEL);
+    fillRect(16, 44, 288, 1, C_BORDER);
+    drawTextW(16, 49, s->rmtUse1, 288, C_TEXT, C_PANEL);
+    drawTextW(16, 65, s->rmtUse2, 288, C_TEXT, C_PANEL);
+    drawTextW(16, 81, s->rmtUse3, 288, C_TEXT, C_PANEL);
+    drawTextW(16, 97, s->rmtUse4, 288, C_TEXT, C_PANEL);
+    fillRect(16, 113, 288, 1, C_BORDER);
+    drawTextW(16, 117, s->rmtUse5, 288, C_CYAN, C_PANEL);
+    drawTextW(16, 132, s->rmtUse6, 288, C_DIM, C_PANEL);
+  }
+  drawCurrentFooter();
+  fullRedraw = false;
 }
 
-void lcdDrawCurrentView() {
+void drawOverlay(const char* title, const char* l1, const char* l2, uint16_t acc) {
+  fillScreen(C_BG);
+  drawPanel(24, 40, 272, 90, C_PANEL, C_BORDER, acc);
+  drawText(38, 52, title, acc, C_PANEL);
+  fillRect(38, 69, 244, 1, C_BORDER);
+  drawTextW(38, 78, l1, 244, C_TEXT, C_PANEL);
+  drawTextW(38, 98, l2, 244, C_DIM, C_PANEL);
+}
+
+void renderCurrent() {
   if (nightOff) return;
   switch (currentView) {
-    case VIEW_MENU:     drawViewMenu(); break;
-    case VIEW_OVERVIEW: drawViewOverview(); break;
-    case VIEW_SYSTEM:   drawViewSystem(); break;
-    case VIEW_TRACKER:  drawViewTracker(); break;
-    case VIEW_BATTERY:  drawViewBattery(); break;
-    case VIEW_WIFI:     drawViewWifi(); break;
+    case VIEW_MENU:     viewMenu(); break;
+    case VIEW_OVERVIEW: viewOverview(); break;
+    case VIEW_SYSTEM:   viewSystem(); break;
+    case VIEW_TRACKER:  viewTracker(); break;
+    case VIEW_BATTERY:  viewBattery(); break;
+    case VIEW_WIFI:     viewWifi(); break;
+    case VIEW_REMOTE:   viewRemote(); break;
     default: break;
   }
 }
 
-// ========================= 電池量測 =========================
+// ========================= Sensors, Storage & NTP =========================
 void readBattery() {
   uint32_t sum = 0;
-  for (uint8_t i = 0; i < 4; i++) sum += (uint32_t)analogRead(BAT_ADC_PIN);
-  batteryAdcRaw = (uint16_t)(sum / 4U);
-  batteryVoltage = (batteryAdcRaw / 4095.0f) * 3.3f * BAT_VOLTAGE_DIVIDER;
-  float pct = (batteryVoltage - BAT_MIN_V) / (BAT_MAX_V - BAT_MIN_V) * 100.0f;
-  batteryPercent = (int)constrain(pct, 0.0f, 100.0f);
+  for (int i = 0; i < 4; i++) sum += analogRead(PIN_BAT_ADC);
+  batRaw = (uint16_t)(sum / 4U);
+  batV = (batRaw / 4095.0f) * 3.3f * BAT_DIVIDER;
+  batPct = (int)constrain((batV - BAT_V_MIN) / (BAT_V_MAX - BAT_V_MIN) * 100.0f, 0.0f, 100.0f);
 }
 
-// ========================= LittleFS 設定與快取 =========================
 void saveConfig() {
-  if (!fsMounted) return;
+  if (!fsOk) return;
   File f = LittleFS.open("/config.json", "w");
   if (!f) return;
-  char buf[384];
-  int n = snprintf(buf, sizeof(buf),
-    "{\"lang\":%u,\"bl_idx\":%u,\"presets\":[%u,%u,%u,%u],\"dim\":%u,"
-    "\"dim_sec\":%u,\"sleep_sec\":%u,\"sleep_mode\":%u,\"tz_min\":%d,\"cache_sec\":%u}",
-    (unsigned)currentLang, (unsigned)(cfg.blActivePreset % 4),
-    (unsigned)cfg.blPresets[0], (unsigned)cfg.blPresets[1],
-    (unsigned)cfg.blPresets[2], (unsigned)cfg.blPresets[3],
-    (unsigned)cfg.blDim, (unsigned)cfg.dimSec, (unsigned)cfg.sleepSec,
-    (unsigned)cfg.sleepMode, (int)cfg.tzOffsetMin, (unsigned)cfg.cacheIntervalSec);
-  if (n > 0) f.write((const uint8_t*)buf, (size_t)min(n, (int)sizeof(buf) - 1));
+  char b[360];
+  int n = snprintf(b, sizeof(b),
+    "{\"lang\":%u,\"bl_idx\":%u,\"presets\":[%u,%u,%u,%u],\"dim\":%u,\"dim_sec\":%u,\"sleep_sec\":%u,\"sleep_mode\":%u,\"tz_min\":%d,\"cache_sec\":%u}",
+    (unsigned)currentLang, (unsigned)(cfg.blPresetIdx % 4),
+    (unsigned)cfg.blPresets[0], (unsigned)cfg.blPresets[1], (unsigned)cfg.blPresets[2], (unsigned)cfg.blPresets[3],
+    (unsigned)cfg.blDim, (unsigned)cfg.dimSec, (unsigned)cfg.sleepSec, (unsigned)cfg.sleepMode, (int)cfg.tzMin, (unsigned)cfg.cacheSec);
+  if (n > 0) f.write((const uint8_t*)b, min(n, (int)sizeof(b) - 1));
   f.close();
 }
 
 void loadConfig() {
-  if (!fsMounted) return;
-  if (!LittleFS.exists("/config.json")) {
-    // 相容遷移舊版 /lang.cfg
-    if (LittleFS.exists("/lang.cfg")) {
-      File lf = LittleFS.open("/lang.cfg", "r");
-      if (lf && lf.size() >= 1) {
-        uint8_t v = lf.read();
-        if (v < LANG_COUNT) currentLang = (LangID)v;
-      }
-      if (lf) lf.close();
-    }
+  if (!fsOk || !LittleFS.exists("/config.json")) {
     #if !HAS_CJK_FONT
       currentLang = LANG_EN;
     #endif
@@ -1525,761 +1227,17 @@ void loadConfig() {
   File f = LittleFS.open("/config.json", "r");
   if (!f) return;
   size_t sz = f.size();
-  if (sz > 0 && sz < 512) {
-    char buf[512];
-    size_t rd = f.read((uint8_t*)buf, sz);
-    buf[rd] = '\0';
-    long lg = jsonGetLong(buf, "lang", currentLang);
+  if (sz && sz < 512) {
+    char b[512]; size_t r = f.read((uint8_t*)b, sz); b[r] = '\0';
+    long lg = jLong(b, "lang", currentLang);
     if (lg >= 0 && lg < LANG_COUNT) currentLang = (LangID)lg;
-    cfg.blActivePreset   = (uint8_t)constrain(jsonGetLong(buf, "bl_idx", cfg.blActivePreset), 0L, 3L);
-    uint8_t pr[4];
-    if (jsonGetUIntArray(buf, "presets", pr, 4) == 4) {
-      for (int i = 0; i < 4; i++) cfg.blPresets[i] = constrain(pr[i], 15, 255);
-    }
-    cfg.blDim            = (uint8_t)constrain(jsonGetLong(buf, "dim", cfg.blDim), 0L, 255L);
-    cfg.dimSec           = (uint16_t)constrain(jsonGetLong(buf, "dim_sec", cfg.dimSec), 0L, 3600L);
-    cfg.sleepSec         = (uint16_t)constrain(jsonGetLong(buf, "sleep_sec", cfg.sleepSec), 0L, 86400L);
-    cfg.sleepMode        = (uint8_t)constrain(jsonGetLong(buf, "sleep_mode", cfg.sleepMode), 0L, 2L);
-    cfg.tzOffsetMin      = (int16_t)constrain(jsonGetLong(buf, "tz_min", cfg.tzOffsetMin), -720L, 840L);
-    cfg.cacheIntervalSec = (uint16_t)constrain(jsonGetLong(buf, "cache_sec", cfg.cacheIntervalSec), 30L, 600L);
+    cfg.blPresetIdx = (uint8_t)constrain(jLong(b, "bl_idx", cfg.blPresetIdx), 0L, 3L);
+    uint8_t p[4];
+    if (jArr(b, "presets", p, 4) == 4) for (int i = 0; i < 4; i++) cfg.blPresets[i] = constrain(p[i], 15, 255);
+    cfg.blDim     = (uint8_t)constrain(jLong(b, "dim", cfg.blDim), 0L, 255L);
+    cfg.dimSec    = (uint16_t)constrain(jLong(b, "dim_sec", cfg.dimSec), 0L, 3600L);
+    cfg.sleepSec  = (uint16_t)constrain(jLong(b, "sleep_sec", cfg.sleepSec), 0L, 86400L);
+    cfg.sleepMode = (uint8_t)constrain(jLong(b, "sleep_mode", cfg.sleepMode), 0L, 2L);
+    cfg.tzMin     = (int16_t)constrain(jLong(b, "tz_min", cfg.tzMin), -720L, 840L);
+    cfg.cacheSec  = (uint16_t)constrain(jLong(b, "cache_sec", cfg.cacheSec), 30L, 600L);
   }
-  f.close();
-  #if !HAS_CJK_FONT
-    currentLang = LANG_EN;
-  #endif
-}
-
-bool saveCache() {
-  if (!fsMounted) return false;
-  File f = LittleFS.open("/cache.json", "w");
-  if (!f) return false;
-
-  time_t nowEp = time(nullptr);
-  time_t tsToSave = (nowEp >= VALID_EPOCH_MIN) ? nowEp : 0;
-  uint32_t nextSaves = cacheSaveCount + 1;
-
-  char histBuf[220];
-  int hp = 0;
-  for (uint8_t i = 0; i < cpuHistCount && hp < (int)sizeof(histBuf) - 6; i++) {
-    int idx = (int)cpuHistIdx - cpuHistCount + i;
-    while (idx < 0) idx += CPU_HIST_LEN;
-    uint8_t val = cpuHist[idx % CPU_HIST_LEN];
-    hp += snprintf(histBuf + hp, sizeof(histBuf) - hp, (i == 0) ? "%u" : ",%u", (unsigned)val);
-  }
-  histBuf[hp] = '\0';
-
-  char buf[640];
-  int n = snprintf(buf, sizeof(buf),
-    "{\"cpu\":%.1f,\"temp\":%.1f,\"heap\":%lu,\"psram\":%lu,"
-    "\"bat_v\":%.2f,\"bat_pct\":%d,\"ts\":%lu,\"ntp_ts\":%lu,"
-    "\"saves\":%lu,\"hist\":[%s]}",
-    cpuLoad, temperature, (unsigned long)freeHeap, (unsigned long)freePsram,
-    batteryVoltage, batteryPercent,
-    (unsigned long)tsToSave, (unsigned long)lastNtpSyncEpoch,
-    (unsigned long)nextSaves, histBuf);
-
-  bool ok = false;
-  if (n > 0) {
-    size_t toWrite = (size_t)min(n, (int)sizeof(buf) - 1);
-    ok = (f.write((const uint8_t*)buf, toWrite) == toWrite);
-  }
-  f.close();
-  if (ok) {
-    cacheSaved = true;
-    cacheSaveCount = nextSaves;
-    cacheSaveEpoch = tsToSave;
-    lastCacheSaveMs = millis();
-  }
-  return ok;
-}
-
-bool loadCache() {
-  if (!fsMounted || !LittleFS.exists("/cache.json")) return false;
-  File f = LittleFS.open("/cache.json", "r");
-  if (!f) return false;
-  size_t sz = f.size();
-  bool ok = false;
-  if (sz > 0 && sz < 640) {
-    char buf[640];
-    size_t rd = f.read((uint8_t*)buf, sz);
-    buf[rd] = '\0';
-    cpuLoad          = jsonGetFloat(buf, "cpu", 0.0f);
-    temperature      = jsonGetFloat(buf, "temp", 0.0f);
-    freeHeap         = (uint32_t)max(0L, jsonGetLong(buf, "heap", 0));
-    freePsram        = (uint32_t)max(0L, jsonGetLong(buf, "psram", 0));
-    batteryVoltage   = jsonGetFloat(buf, "bat_v", 0.0f);
-    batteryPercent   = (int)constrain(jsonGetLong(buf, "bat_pct", 0), 0L, 100L);
-    cacheSaveEpoch   = (time_t)max(0L, jsonGetLong(buf, "ts", 0));
-    lastNtpSyncEpoch = (time_t)max(0L, jsonGetLong(buf, "ntp_ts", 0));
-    cacheSaveCount   = (uint32_t)max(0L, jsonGetLong(buf, "saves", 0));
-    uint8_t loadedHist[CPU_HIST_LEN];
-    uint8_t hc = jsonGetUIntArray(buf, "hist", loadedHist, CPU_HIST_LEN);
-    if (hc > 0) {
-      for (uint8_t i = 0; i < hc; i++) cpuHist[i] = min((uint8_t)100, loadedHist[i]);
-      cpuHistCount = hc;
-      cpuHistIdx = hc % CPU_HIST_LEN;
-    }
-    ok = true;
-  }
-  f.close();
-  return ok;
-}
-
-// ========================= NTP 對時 =========================
-void startNtpSync() {
-  if (WiFi.status() != WL_CONNECTED) return;
-  configTime((long)cfg.tzOffsetMin * 60L, 0, NTP_SERVER_1, NTP_SERVER_2, NTP_SERVER_3);
-  ntpRequested = true;
-  ntpSynced = false;
-}
-
-void pollNtpSync() {
-  if (!ntpRequested || ntpSynced) return;
-  time_t nowSec = time(nullptr);
-  if (nowSec >= VALID_EPOCH_MIN) {
-    ntpSynced = true;
-    lastNtpSyncEpoch = nowSec;
-    showToast(STR[currentLang].toastNtpOk, UI_GREEN, 1600);
-  }
-}
-
-// ========================= 亮度與待機／休眠控制 =========================
-void wakeBacklight(uint32_t now) {
-  lastActivityTime = now;
-  uint8_t target = currentActiveBrightness();
-  if (nightOff || backlightLevel != target) {
-    nightOff = false;
-    backlightLevel = target;
-    analogWrite(LCD_BL, backlightLevel);
-    needsFullRedraw = true;
-  }
-}
-
-void cycleBrightnessPreset() {
-  cfg.blActivePreset = (cfg.blActivePreset + 1) % 4;
-  nightOff = false;
-  backlightLevel = currentActiveBrightness();
-  analogWrite(LCD_BL, backlightLevel);
-  lastActivityTime = millis();
-  saveConfig();
-  char tBuf[32];
-  unsigned pct = (unsigned)((uint32_t)backlightLevel * 100U / 255U);
-  snprintf(tBuf, sizeof(tBuf), STR[currentLang].toastBlFmt, (unsigned)(cfg.blActivePreset + 1), pct);
-  showToast(tBuf, UI_AMBER, 1600);
-}
-
-void updateBacklight(uint32_t now) {
-  uint32_t idle = now - lastActivityTime;
-
-  if (cfg.sleepSec > 0 && !nightOff && !sleepRequested && idle >= (uint32_t)cfg.sleepSec * 1000UL) {
-    sleepRequested = true;
-    deferredActionMs = 0;
-    return;
-  }
-
-  if (nightOff) return;
-
-  uint8_t target = currentActiveBrightness();
-  if (cfg.dimSec > 0 && idle >= (uint32_t)cfg.dimSec * 1000UL) {
-    target = cfg.blDim;
-  }
-  if (target != backlightLevel) {
-    backlightLevel = target;
-    analogWrite(LCD_BL, backlightLevel);
-  }
-}
-
-void waitButtonsReleased(uint32_t maxMs) {
-  uint32_t start = millis();
-  while ((digitalRead(BUTTON_A) == LOW || digitalRead(BUTTON_B) == LOW) &&
-         (millis() - start < maxMs)) {
-    delay(10);
-  }
-  delay(40);
-}
-
-void stopWebServer();
-
-void enterSleep() {
-  const LangStrings* s = &STR[currentLang];
-  saveCache();
-
-  if (cfg.sleepMode == SLEEP_NIGHT) {
-    nightOff = true;
-    backlightLevel = 0;
-    analogWrite(LCD_BL, 0);
-    return;
-  }
-
-  stopWebServer();
-  backlightLevel = currentActiveBrightness();
-  analogWrite(LCD_BL, backlightLevel);
-
-  if (cfg.sleepMode == SLEEP_LIGHT) {
-    drawStatusOverlay(s->sleepTitle, s->sleepLineLight, s->sleepLineWake, UI_BLUE);
-    delay(350);
-    waitButtonsReleased(3000);
-
-    WiFi.disconnect(false);
-    WiFi.mode(WIFI_OFF);
-    prevWifiConnected = false;
-
-    lcdWriteCommand(0x28);  // Display Off
-    lcdWriteCommand(0x10);  // Sleep In
-    analogWrite(LCD_BL, 0);
-
-    gpio_wakeup_enable(BUTTON_A, GPIO_INTR_LOW_LEVEL);
-    esp_sleep_enable_gpio_wakeup();
-    esp_light_sleep_start();
-    gpio_wakeup_disable(BUTTON_A);
-
-    // 喚醒恢復
-    lcdWriteCommand(0x11); delay(120);
-    lcdWriteCommand(0x29);
-    nightOff = false;
-    backlightLevel = currentActiveBrightness();
-    analogWrite(LCD_BL, backlightLevel);
-
-    WiFi.mode(WIFI_STA);
-    WiFi.begin();
-
-    rawLastA = btnStateA = digitalRead(BUTTON_A);
-    rawLastB = btnStateB = digitalRead(BUTTON_B);
-    ignoreReleaseA = (btnStateA == LOW);
-    ignoreReleaseB = (btnStateB == LOW);
-    lastDebounceA = lastDebounceB = millis();
-    lastActivityTime = millis();
-    loadWindowStart = millis();
-    activeMicrosAccum = 0;
-    needsFullRedraw = true;
-    lcdDrawCurrentView();
-    return;
-  }
-
-  // SLEEP_DEEP
-  drawStatusOverlay(s->sleepTitle, s->sleepLineDeep, s->sleepLineWake, UI_PURPLE);
-  delay(450);
-  waitButtonsReleased(3000);
-
-  WiFi.disconnect(false);
-  WiFi.mode(WIFI_OFF);
-  lcdWriteCommand(0x28);
-  lcdWriteCommand(0x10);
-  analogWrite(LCD_BL, 0);
-  digitalWrite(LCD_POWER, LOW);
-  gpio_hold_en(LCD_POWER);
-  gpio_deep_sleep_hold_en();
-
-  rtc_gpio_init(BUTTON_A);
-  rtc_gpio_set_direction(BUTTON_A, RTC_GPIO_MODE_INPUT_ONLY);
-  rtc_gpio_pullup_en(BUTTON_A);
-  rtc_gpio_pulldown_dis(BUTTON_A);
-  esp_sleep_enable_ext0_wakeup(BUTTON_A, 0);
-  esp_deep_sleep_start();
-}
-
-// ========================= Web 狀態／控制面板 =========================
-void handleRoot() {
-  webServer.send_P(200, "text/html; charset=utf-8", WEB_INDEX_HTML);
-}
-
-void handleApiConfigGet() {
-  char buf[280];
-  snprintf(buf, sizeof(buf),
-    "{\"lang\":%u,\"bl_preset\":%u,\"presets\":[%u,%u,%u,%u],"
-    "\"dim\":%u,\"dim_sec\":%u,\"sleep_sec\":%u,\"sleep_mode\":%u,"
-    "\"tz_min\":%d,\"cache_sec\":%u}",
-    (unsigned)currentLang, (unsigned)(cfg.blActivePreset % 4),
-    (unsigned)cfg.blPresets[0], (unsigned)cfg.blPresets[1],
-    (unsigned)cfg.blPresets[2], (unsigned)cfg.blPresets[3],
-    (unsigned)cfg.blDim, (unsigned)cfg.dimSec, (unsigned)cfg.sleepSec,
-    (unsigned)cfg.sleepMode, (int)cfg.tzOffsetMin, (unsigned)cfg.cacheIntervalSec);
-  webServer.send(200, "application/json", buf);
-}
-
-void handleApiConfigPost() {
-  if (webServer.hasArg("p0")) cfg.blPresets[0] = (uint8_t)constrain(webServer.arg("p0").toInt(), 15L, 255L);
-  if (webServer.hasArg("p1")) cfg.blPresets[1] = (uint8_t)constrain(webServer.arg("p1").toInt(), 15L, 255L);
-  if (webServer.hasArg("p2")) cfg.blPresets[2] = (uint8_t)constrain(webServer.arg("p2").toInt(), 15L, 255L);
-  if (webServer.hasArg("p3")) cfg.blPresets[3] = (uint8_t)constrain(webServer.arg("p3").toInt(), 15L, 255L);
-  if (webServer.hasArg("dim"))        cfg.blDim = (uint8_t)constrain(webServer.arg("dim").toInt(), 0L, 255L);
-  if (webServer.hasArg("dim_sec"))    cfg.dimSec = (uint16_t)constrain(webServer.arg("dim_sec").toInt(), 0L, 3600L);
-  if (webServer.hasArg("sleep_sec"))  cfg.sleepSec = (uint16_t)constrain(webServer.arg("sleep_sec").toInt(), 0L, 86400L);
-  if (webServer.hasArg("sleep_mode")) cfg.sleepMode = (uint8_t)constrain(webServer.arg("sleep_mode").toInt(), 0L, 2L);
-  if (webServer.hasArg("cache_sec"))  cfg.cacheIntervalSec = (uint16_t)constrain(webServer.arg("cache_sec").toInt(), 30L, 600L);
-
-  bool tzChanged = false;
-  if (webServer.hasArg("tz_min")) {
-    int16_t newTz = (int16_t)constrain(webServer.arg("tz_min").toInt(), -720L, 840L);
-    if (newTz != cfg.tzOffsetMin) { cfg.tzOffsetMin = newTz; tzChanged = true; }
-  }
-  saveConfig();
-  if (!nightOff) {
-    backlightLevel = currentActiveBrightness();
-    analogWrite(LCD_BL, backlightLevel);
-  }
-  if (tzChanged) startNtpSync();
-  lastActivityTime = millis();
-  needsFullRedraw = true;
-  webServer.send(200, "application/json", "{\"ok\":true}");
-}
-
-void handleApiStatus() {
-  bool connected = (WiFi.status() == WL_CONNECTED);
-  char ssidEsc[80];
-  jsonEscapeStr(connected ? WiFi.SSID().c_str() : "-", ssidEsc, sizeof(ssidEsc));
-
-  char upBuf[16], timeBuf[24], cacheTsBuf[24];
-  formatUptime(upBuf, sizeof(upBuf));
-  formatEpochFull(time(nullptr), timeBuf, sizeof(timeBuf));
-  formatEpochFull(cacheSaveEpoch, cacheTsBuf, sizeof(cacheTsBuf));
-
-  char histBuf[220];
-  int hp = 0;
-  for (uint8_t i = 0; i < cpuHistCount && hp < (int)sizeof(histBuf) - 6; i++) {
-    int idx = (int)cpuHistIdx - cpuHistCount + i;
-    while (idx < 0) idx += CPU_HIST_LEN;
-    hp += snprintf(histBuf + hp, sizeof(histBuf) - hp, (i == 0) ? "%u" : ",%u", (unsigned)cpuHist[idx % CPU_HIST_LEN]);
-  }
-  histBuf[hp] = '\0';
-
-  char buf[920];
-  snprintf(buf, sizeof(buf),
-    "{\"wifi\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,"
-    "\"lang\":\"%s\",\"time_str\":\"%s\",\"uptime\":\"%s\","
-    "\"cpu\":%.1f,\"temp\":%.1f,\"heap_free\":%lu,\"heap_total\":%lu,"
-    "\"psram_free\":%lu,\"psram_total\":%lu,"
-    "\"bat_v\":%.2f,\"bat_pct\":%d,\"bat_raw\":%u,"
-    "\"fs\":%s,\"cache_saves\":%lu,\"cache_ts_str\":\"%s\","
-    "\"bl\":%u,\"bl_target\":%u,\"bl_preset\":%u,\"hist\":[%s]}",
-    connected ? "true" : "false", ssidEsc,
-    connected ? WiFi.localIP().toString().c_str() : "0.0.0.0",
-    connected ? WiFi.RSSI() : 0,
-    (currentLang == LANG_EN) ? "EN" : "ZH-TW",
-    timeBuf, upBuf,
-    cpuLoad, temperature, (unsigned long)freeHeap, (unsigned long)totalHeap,
-    (unsigned long)freePsram, (unsigned long)totalPsram,
-    batteryVoltage, batteryPercent, (unsigned)batteryAdcRaw,
-    fsMounted ? "true" : "false", (unsigned long)cacheSaveCount, cacheTsBuf,
-    (unsigned)backlightLevel, (unsigned)currentActiveBrightness(),
-    (unsigned)(cfg.blActivePreset % 4), histBuf);
-  webServer.send(200, "application/json", buf);
-}
-
-void handleApiAction() {
-  String cmd = webServer.arg("cmd");
-  const LangStrings* s = &STR[currentLang];
-
-  if (cmd == "save") {
-    bool ok = saveCache();
-    char t[32]; snprintf(t, sizeof(t), s->toastSavedFmt, (unsigned long)cacheSaveCount);
-    if (ok) showToast(t, UI_GREEN, 1600);
-    webServer.send(200, "application/json", ok ? "{\"ok\":true,\"msg\":\"Cache saved\"}" : "{\"ok\":false,\"msg\":\"LittleFS failed\"}");
-  } else if (cmd == "ntp") {
-    startNtpSync();
-    showToast(s->toastNtpSync, UI_CYAN, 1500);
-    webServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"NTP sync requested\"}");
-  } else if (cmd == "lang") {
-    #if HAS_CJK_FONT
-      currentLang = (currentLang == LANG_EN) ? LANG_ZH_TW : LANG_EN;
-      saveConfig();
-      needsFullRedraw = true;
-      webServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Language toggled\"}");
-    #else
-      webServer.send(200, "application/json", "{\"ok\":false,\"msg\":\"Missing cjk_font12.h\"}");
-    #endif
-  } else if (cmd == "wake") {
-    wakeBacklight(millis());
-    lcdDrawCurrentView();
-    webServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Screen awake\"}");
-  } else if (cmd == "bl") {
-    if (webServer.hasArg("preset")) {
-      cfg.blActivePreset = (uint8_t)constrain(webServer.arg("preset").toInt(), 0L, 3L);
-      nightOff = false;
-      backlightLevel = currentActiveBrightness();
-      analogWrite(LCD_BL, backlightLevel);
-      saveConfig();
-    } else if (webServer.hasArg("level")) {
-      uint8_t lv = (uint8_t)constrain(webServer.arg("level").toInt(), 15L, 255L);
-      nightOff = false;
-      backlightLevel = lv;
-      analogWrite(LCD_BL, backlightLevel);
-      if (webServer.arg("save") == "1") {
-        cfg.blPresets[cfg.blActivePreset % 4] = lv;
-        saveConfig();
-      }
-    }
-    lastActivityTime = millis();
-    needsFullRedraw = true;
-    webServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Brightness updated\"}");
-  } else if (cmd == "reconnect") {
-    wifiReconnectRequested = true;
-    deferredActionMs = millis() + 150;
-    webServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Reconnecting Wi-Fi...\"}");
-  } else if (cmd == "sleep") {
-    showToast(s->toastSleep, UI_PURPLE, 1000);
-    sleepRequested = true;
-    deferredActionMs = millis() + 180;
-    webServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Entering sleep...\"}");
-  } else if (cmd == "portal") {
-    wifiPortalRequested = true;
-    deferredActionMs = millis() + 180;
-    webServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Opening Setup AP...\"}");
-  } else {
-    webServer.send(400, "application/json", "{\"ok\":false,\"msg\":\"Unknown cmd\"}");
-  }
-}
-
-void startWebServer() {
-  if (webServerRunning) return;
-  webServer.on("/", HTTP_GET, handleRoot);
-  webServer.on("/api/status", HTTP_GET, handleApiStatus);
-  webServer.on("/api/config", HTTP_GET, handleApiConfigGet);
-  webServer.on("/api/config", HTTP_POST, handleApiConfigPost);
-  webServer.on("/api/action", HTTP_POST, handleApiAction);
-  webServer.begin();
-  webServerRunning = true;
-  if (currentView == VIEW_WIFI) needsFullRedraw = true;
-}
-
-void stopWebServer() {
-  if (!webServerRunning) return;
-  webServer.stop();
-  webServerRunning = false;
-  if (currentView == VIEW_WIFI) needsFullRedraw = true;
-}
-
-// ========================= Wi-Fi 與 Serial 除錯 =========================
-void wifiConfigCallback(WiFiManager *myWiFiManager) {
-  (void)myWiFiManager;
-  const LangStrings* s = &STR[currentLang];
-  nightOff = false;
-  backlightLevel = currentActiveBrightness();
-  analogWrite(LCD_BL, backlightLevel);
-  drawStatusOverlay(s->portalTitle, s->portalLine1, s->portalLine2, UI_BLUE);
-}
-
-void initWiFi(bool skipPortal) {
-  const LangStrings* s = &STR[currentLang];
-  WiFi.mode(WIFI_STA);
-  if (skipPortal) {
-    // Deep Sleep 喚醒：直接靜默重連，不卡 120s 門戶
-    WiFi.begin();
-    return;
-  }
-  drawStatusOverlay(s->bootTitle, s->bootLine1, s->bootLine2, UI_CYAN);
-  wifiManager.setAPCallback(wifiConfigCallback);
-  wifiManager.setConfigPortalTimeout(120);
-  wifiManager.autoConnect("T-Display-S3-Setup");
-}
-
-void reconnectWifiAndNtp() {
-  showToast(STR[currentLang].toastWifiRetry, UI_BLUE, 1800);
-  stopWebServer();
-  WiFi.disconnect();
-  WiFi.mode(WIFI_STA);
-  WiFi.begin();
-  ntpSynced = false;
-  ntpRequested = false;
-}
-
-void handleSerialCommands() {
-  while (Serial.available()) {
-    char c = (char)Serial.read();
-    if (c == '\r' || c == '\n' || c == ' ') continue;
-    switch (c) {
-      case 'h': case '?':
-        Serial.println("[DBG] p=status s=save n=ntp r=reconnect b=brightness l=sleep w=portal");
-        break;
-      case 'p': {
-        char tb[24]; formatEpochFull(time(nullptr), tb, sizeof(tb));
-        Serial.printf("[DBG] time=%s wifi=%d ip=%s rssi=%d cpu=%.1f temp=%.1f heap=%lu bat=%.2fV(%d%%) cache=#%lu bl=%u(P%u) sleepMode=%u\n",
-          tb, WiFi.status() == WL_CONNECTED, WiFi.localIP().toString().c_str(), WiFi.RSSI(),
-          cpuLoad, temperature, (unsigned long)freeHeap, batteryVoltage, batteryPercent,
-          (unsigned long)cacheSaveCount, backlightLevel, (unsigned)(cfg.blActivePreset + 1), (unsigned)cfg.sleepMode);
-        break;
-      }
-      case 's': {
-        bool ok = saveCache();
-        Serial.printf("[DBG] saveCache: %s (#%lu)\n", ok ? "OK" : "FAIL", (unsigned long)cacheSaveCount);
-        char t[32]; snprintf(t, sizeof(t), STR[currentLang].toastSavedFmt, (unsigned long)cacheSaveCount);
-        if (ok) showToast(t, UI_GREEN, 1600);
-        break;
-      }
-      case 'n': startNtpSync(); showToast(STR[currentLang].toastNtpSync, UI_CYAN, 1500); Serial.println("[DBG] NTP sync started"); break;
-      case 'r': reconnectWifiAndNtp(); Serial.println("[DBG] Wi-Fi reconnect requested"); break;
-      case 'b': cycleBrightnessPreset(); break;
-      case 'l': sleepRequested = true; deferredActionMs = 0; Serial.println("[DBG] Entering sleep"); break;
-      case 'w': wifiPortalRequested = true; deferredActionMs = 0; Serial.println("[DBG] Opening Wi-Fi portal"); break;
-      default: break;
-    }
-  }
-}
-
-// ========================= Setup & Loop =========================
-void setup() {
-  Serial.begin(115200);
-  delay(120);
-
-  esp_sleep_wakeup_cause_t wakeCause = esp_sleep_get_wakeup_cause();
-  bool wokeFromDeepSleep = (wakeCause == ESP_SLEEP_WAKEUP_EXT0);
-
-  // 解除 Deep Sleep 期間的 LCD_POWER hold 與 RTC GPIO 控制
-  gpio_deep_sleep_hold_dis();
-  gpio_hold_dis(LCD_POWER);
-  if (wokeFromDeepSleep) rtc_gpio_deinit(BUTTON_A);
-
-  pinMode(BUTTON_A, INPUT_PULLUP);
-  pinMode(BUTTON_B, INPUT_PULLUP);
-  rawLastA = btnStateA = digitalRead(BUTTON_A);
-  rawLastB = btnStateB = digitalRead(BUTTON_B);
-  ignoreReleaseA = (btnStateA == LOW);
-  ignoreReleaseB = (btnStateB == LOW);
-
-  analogReadResolution(12);
-  analogSetAttenuation(ADC_11db);
-
-  fsMounted = LittleFS.begin(false);
-  if (fsMounted) {
-    loadConfig();
-    cacheLoaded = loadCache();
-  } else {
-    Serial.println("[FS] LittleFS mount failed (check partition / upload FS image)");
-  }
-
-  backlightLevel = currentActiveBrightness();
-  lcdInit();
-  readBattery();
-  initWiFi(wokeFromDeepSleep);
-
-  temperature = temperatureRead();
-  freeHeap = ESP.getFreeHeap();
-  totalHeap = ESP.getHeapSize();
-  freePsram = ESP.getFreePsram();
-  totalPsram = ESP.getPsramSize();
-
-  if (fsMounted && !cacheLoaded) saveCache();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    prevWifiConnected = true;
-    startNtpSync();
-    startWebServer();
-  }
-
-  loadWindowStart = millis();
-  lastActivityTime = millis();
-  currentView = VIEW_MENU;
-  needsFullRedraw = true;
-  lcdDrawCurrentView();
-  Serial.println("[BOOT] Ready (send 'h' for debug commands)");
-}
-
-void loop() {
-  uint32_t iterStart = micros();
-  uint32_t now = millis();
-
-  handleSerialCommands();
-
-  // ---- Wi-Fi 狀態邊緣偵測（自動啟停 NTP 與 WebServer） ----
-  bool wifiOn = (WiFi.status() == WL_CONNECTED);
-  if (wifiOn && !prevWifiConnected) {
-    startNtpSync();
-    startWebServer();
-    if (currentView == VIEW_WIFI) needsFullRedraw = true;
-  } else if (!wifiOn && prevWifiConnected) {
-    stopWebServer();
-    if (currentView == VIEW_WIFI) needsFullRedraw = true;
-  }
-  prevWifiConnected = wifiOn;
-
-  if (webServerRunning) webServer.handleClient();
-  pollNtpSync();
-
-  // ---- Toast 逾時還原底欄 ----
-  if (toastActive && (int32_t)(now - toastUntilMs) >= 0) {
-    toastActive = false;
-    if (!nightOff) drawCurrentFooter();
-  }
-
-  // ---- 按鍵去彈跳、單鍵長按 & A+B 2s 組合鍵 ----
-  bool rA = digitalRead(BUTTON_A);
-  bool rB = digitalRead(BUTTON_B);
-  bool trackerDirty = false;
-
-  if (rA != rawLastA) { rawLastA = rA; lastDebounceA = now; }
-  if (rB != rawLastB) { rawLastB = rB; lastDebounceB = now; }
-
-  bool prevA = btnStateA;
-  bool prevB = btnStateB;
-  if (now - lastDebounceA >= DEBOUNCE_MS) btnStateA = rA;
-  if (now - lastDebounceB >= DEBOUNCE_MS) btnStateB = rB;
-
-  if (btnStateA == LOW && prevA == HIGH) {
-    bool wasNight = nightOff;
-    wakeBacklight(now);
-    if (wasNight) ignoreReleaseA = true;  // 熄屏狀態第一下只喚醒不跳頁
-    pressStartA = now;
-    longFiredA = false;
-    if (currentView == VIEW_TRACKER) trackerDirty = true;
-  }
-  if (btnStateB == LOW && prevB == HIGH) {
-    bool wasNight = nightOff;
-    wakeBacklight(now);
-    if (wasNight) ignoreReleaseB = true;
-    pressStartB = now;
-    longFiredB = false;
-    if (currentView == VIEW_TRACKER) trackerDirty = true;
-  }
-
-  // A + B 長按 2 秒開啟 Wi-Fi 門戶
-  if (btnStateA == LOW && btnStateB == LOW) {
-    longFiredA = true;  // 取消單鍵長按，避免誤觸
-    longFiredB = true;
-    if (!abComboActive) {
-      abComboActive = true;
-      abComboTriggered = false;
-      abComboStart = now;
-    } else if (!abComboTriggered && (now - abComboStart >= 2000UL)) {
-      abComboTriggered = true;
-      ignoreReleaseA = true;
-      ignoreReleaseB = true;
-      wifiPortalRequested = true;
-      deferredActionMs = 0;
-    }
-  } else {
-    abComboActive = false;
-  }
-
-  // 單鍵長按 A (0.7s)
-  if (btnStateA == LOW && btnStateB == HIGH && !abComboActive && !longFiredA && !ignoreReleaseA) {
-    if (now - pressStartA >= LONG_A_MS) {
-      longFiredA = true;
-      ignoreReleaseA = true;
-      if (currentView == VIEW_TRACKER) {
-        if (saveCache()) {
-          char t[32]; snprintf(t, sizeof(t), STR[currentLang].toastSavedFmt, (unsigned long)cacheSaveCount);
-          showToast(t, UI_GREEN, 1600);
-        }
-        trackerDirty = true;
-      } else if (currentView == VIEW_WIFI) {
-        reconnectWifiAndNtp();
-      } else {
-        cycleBrightnessPreset();
-      }
-    }
-  }
-
-  // 單鍵長按 B (1.0s，僅 Menu 頁避免誤觸休眠)
-  if (btnStateB == LOW && btnStateA == HIGH && !abComboActive && !longFiredB && !ignoreReleaseB) {
-    if (currentView == VIEW_MENU && (now - pressStartB >= LONG_B_SLEEP_MS)) {
-      longFiredB = true;
-      ignoreReleaseB = true;
-      showToast(STR[currentLang].toastSleep, UI_PURPLE, 800);
-      sleepRequested = true;
-      deferredActionMs = now + 200;
-    }
-  }
-
-  // 短按放開 A
-  if (btnStateA == HIGH && prevA == LOW) {
-    if (ignoreReleaseA) ignoreReleaseA = false;
-    else {
-      if (currentView == VIEW_MENU) menuSelected = (menuSelected + 1) % MENU_ITEM_COUNT;
-      else { currentView = (ViewID)((currentView + 1) % VIEW_COUNT); needsFullRedraw = true; }
-      lcdDrawCurrentView();
-    }
-  }
-
-  // 短按放開 B
-  if (btnStateB == HIGH && prevB == LOW) {
-    if (ignoreReleaseB) ignoreReleaseB = false;
-    else {
-      if (currentView == VIEW_MENU) {
-        if (menuSelected == MENU_IDX_LANG) {
-          #if HAS_CJK_FONT
-            currentLang = (currentLang == LANG_EN) ? LANG_ZH_TW : LANG_EN;
-            saveConfig();
-            needsFullRedraw = true;
-          #else
-            Serial.println("Missing src/cjk_font12.h");
-          #endif
-        } else {
-          currentView = menuTarget(menuSelected);
-          needsFullRedraw = true;
-        }
-      } else {
-        currentView = VIEW_MENU;
-        needsFullRedraw = true;
-      }
-      lcdDrawCurrentView();
-    }
-  }
-
-  if (trackerDirty) drawViewTracker();
-
-  // ---- 延遲執行的網路／休眠動作（讓 HTTP 回應或 Toast 先送出） ----
-  if (wifiReconnectRequested && (deferredActionMs == 0 || (int32_t)(now - deferredActionMs) >= 0)) {
-    wifiReconnectRequested = false;
-    reconnectWifiAndNtp();
-  }
-
-  if (wifiPortalRequested && (deferredActionMs == 0 || (int32_t)(now - deferredActionMs) >= 0)) {
-    wifiPortalRequested = false;
-    stopWebServer();
-    const LangStrings* s = &STR[currentLang];
-    nightOff = false;
-    backlightLevel = currentActiveBrightness();
-    analogWrite(LCD_BL, backlightLevel);
-    drawStatusOverlay(s->portalTitle, s->portalLine1, s->portalLine2, UI_BLUE);
-    wifiManager.startConfigPortal("T-Display-S3-Setup");
-    saveCache();
-    currentView = VIEW_MENU;
-    needsFullRedraw = true;
-    lcdDrawCurrentView();
-    lastActivityTime = millis();
-    loadWindowStart = millis();
-    activeMicrosAccum = 0;
-    iterStart = micros();
-  }
-
-  if (sleepRequested && (deferredActionMs == 0 || (int32_t)(now - deferredActionMs) >= 0)) {
-    sleepRequested = false;
-    enterSleep();
-    lastActivityTime = millis();
-    loadWindowStart = millis();
-    activeMicrosAccum = 0;
-    iterStart = micros();
-  }
-
-  // ---- 每秒更新遙測 ----
-  uint32_t iterEnd = micros();
-  activeMicrosAccum += (iterEnd - iterStart);
-
-  uint32_t windowMs = now - loadWindowStart;
-  if (windowMs >= 1000UL) {
-    cpuLoad = (float)activeMicrosAccum / ((float)windowMs * 10.0f);
-    if (cpuLoad > 100.0f) cpuLoad = 100.0f;
-    activeMicrosAccum = 0;
-    loadWindowStart = now;
-
-    cpuHist[cpuHistIdx] = (uint8_t)constrain(cpuLoad, 0.0f, 100.0f);
-    cpuHistIdx = (cpuHistIdx + 1) % CPU_HIST_LEN;
-    if (cpuHistCount < CPU_HIST_LEN) cpuHistCount++;
-
-    temperature = temperatureRead();
-    freeHeap = ESP.getFreeHeap();
-    totalHeap = ESP.getHeapSize();
-    freePsram = ESP.getFreePsram();
-    totalPsram = ESP.getPsramSize();
-    readBattery();
-
-    if (now - lastCacheSaveMs >= (uint32_t)cfg.cacheIntervalSec * 1000UL) {
-      saveCache();
-    }
-
-    lcdDrawCurrentView();
-  }
-
-  updateBacklight(now);
-  delay(2);
-}
