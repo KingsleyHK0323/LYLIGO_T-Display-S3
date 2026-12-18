@@ -31,6 +31,9 @@ struct LangStrings {
   const char* wcHdrTime;
   const char* wcHdrOffset;
 
+  // World Clock NTP waiting message (1)
+  const char* wcNtpWaiting;
+
   // Setting page (13)
   const char* tSetting;
   const char* fSettingL;

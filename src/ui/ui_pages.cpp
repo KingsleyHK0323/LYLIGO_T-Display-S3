@@ -421,7 +421,7 @@ void drawViewWorldClock() {
   }
 
   if (!ntpOk) {
-    drawText(16, 120, "Waiting for NTP sync...", UI_TEXT_MUTE, UI_BG);
+    drawText(16, 120, s->wcNtpWaiting, UI_TEXT_MUTE, UI_BG);
   }
 }
 
