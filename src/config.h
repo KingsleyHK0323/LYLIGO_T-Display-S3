@@ -42,9 +42,6 @@
 #define NTP_SERVER_3        "stdtime.gov.hk"
 #define VALID_EPOCH_MIN     1700000000L
 
-// World Clock catalog size (must match WORLD_CITIES entry count)
-#define WC_CATALOG_COUNT 16
-
 // ========================= Display Geometry =========================
 #define LCD_WIDTH     320
 #define LCD_HEIGHT    170
@@ -70,4 +67,3 @@
 #define UI_PURPLE     0xB39F
 #define UI_ORANGE     0xFBA0
 #define UI_TEAL       0x0758  // Remote Control Guide (Menu-only)
-#define UI_ROSE       0xFB53  // World Clock (Menu-only)

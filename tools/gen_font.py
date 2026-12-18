@@ -151,7 +151,6 @@ def main() -> None:
     )
     parser.add_argument("--out", default="src/cjk_font12.h", help="輸出標頭檔路徑")
     parser.add_argument("--font", default=None, help="TTF/TTC 中文字型檔路徑")
-    parser.add_argument("--index", type=int, default=0, help="TTC 字型索引（預設 0）")
     parser.add_argument("--size", type=int, default=12, help="點陣字級（預設 12）")
     parser.add_argument("--threshold", type=int, default=100, help="二值化門檻 0-255")
     args = parser.parse_args()
@@ -172,10 +171,9 @@ def main() -> None:
         sys.exit(1)
 
     font_path = find_font(args.font)
-    font = ImageFont.truetype(font_path, args.size, index=args.index)
-    font_label = font.getname()[0] if hasattr(font, "getname") else Path(font_path).name
+    font = ImageFont.truetype(font_path, args.size)
     print(f"來源：{', '.join(str(p) for p in src_paths)}")
-    print(f"字型：{font_path} [index={args.index}, {font_label}] (size={args.size}, threshold={args.threshold})")
+    print(f"字型：{font_path} (size={args.size}, threshold={args.threshold})")
     print(f"字數：{len(chars)} -> {args.out}")
     print(f"字元：{''.join(chars)}")
 
