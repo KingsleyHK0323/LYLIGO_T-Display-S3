@@ -67,3 +67,4 @@
 #define UI_PURPLE     0xB39F
 #define UI_ORANGE     0xFBA0
 #define UI_TEAL       0x0758  // Remote Control Guide (Menu-only)
+#define UI_ROSE       0xF69E  // World Clock accent

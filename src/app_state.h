@@ -56,6 +56,7 @@ struct AppConfig {
 
 constexpr uint8_t  MENU_VISIBLE_ROWS = 6;
 constexpr uint8_t  CPU_HIST_LEN      = 48;
+constexpr uint8_t  WC_CATALOG_COUNT  = 16;
 constexpr uint32_t DEBOUNCE_MS       = 10;
 constexpr uint32_t LONG_A_MS         = 700;
 constexpr uint32_t LONG_B_SLEEP_MS   = 1000;

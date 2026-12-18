@@ -377,10 +377,10 @@ void drawViewWorldClock() {
   wcLastSec = clkKey;
 
   // Header row
-  drawText(16, 29, "CITY",    UI_TEXT_MUTE, UI_BG);
-  drawText(70, 29, s->mWcTitle, UI_TEXT_MUTE, UI_BG);
-  drawTextRightWidth(210, 29, "TIME", 80, UI_TEXT_MUTE, UI_BG);
-  drawTextRightWidth(304, 29, "OFFSET", 24, UI_TEXT_MUTE, UI_BG);
+  drawText(16, 29, s->wcHdrCity,   UI_TEXT_MUTE, UI_BG);
+  drawText(70, 29, s->mWcTitle,    UI_TEXT_MUTE, UI_BG);
+  drawTextRightWidth(210, 29, s->wcHdrTime, 80, UI_TEXT_MUTE, UI_BG);
+  drawTextRightWidth(294, 29, s->wcHdrOffset, 20, UI_TEXT_MUTE, UI_BG);
   lcdFillRect(16, 44, 288, 1, UI_BORDER);
 
   const uint8_t rowCount = 5;
@@ -414,17 +414,15 @@ void drawViewWorldClock() {
     // UTC offset
     char offBuf[16];
     formatUtcOffset(wt.offsetMin, offBuf, sizeof(offBuf));
-    drawTextRightWidth(304, y + 3, offBuf, 24, UI_TEXT_MUTE, bg);
+    drawTextRightWidth(294, y + 3, offBuf, 20, UI_TEXT_MUTE, bg);
     // Day/night indicator dot
     uint16_t dotCol = wt.isDay ? UI_GREEN : UI_PURPLE;
-    lcdFillRect(296, y + rowH/2 - 2, 4, 4, dotCol);
+    lcdFillRect(300, y + rowH/2 - 2, 4, 4, dotCol);
   }
 
   if (!ntpOk) {
     drawText(16, 120, "Waiting for NTP sync...", UI_TEXT_MUTE, UI_BG);
   }
-
-  drawCurrentFooter();
 }
 
 void nextWorldCity() {

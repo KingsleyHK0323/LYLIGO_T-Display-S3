@@ -6,7 +6,7 @@ const LangStrings STR[LANG_COUNT] = {
   {
     "OVERVIEW", "MENU", "SYSTEM", "TRACKER", "BATTERY", "WI-FI", "WORLD CLOCK",
     "A:NEXT B:MENU", "A:NEXT B:OK", "A:NEXT B:MENU", "B:MENU",
-    "HOLD A:BL B:SLP", "HOLD A:BL", "1s HOLD A:BL", "HOLD A:SAVE", "ADC HOLD A:BL", "HOLD A:RETRY", "A:NEXT B:MENU", "B:MENU",
+    "HOLD A:BL B:SLP", "HOLD A:BL", "1s HOLD A:BL", "HOLD A:SAVE", "ADC HOLD A:BL", "HOLD A:RETRY", "A:NEXT B:MENU", "B:MENU", "CITY", "TIME", "OFFSET",
     "TEMP", "HEAP", "BAT", "CPU TRACE", "UP %s  BL:%u%%",
     "OVERVIEW", "CPU trace & live stats",
     "SYSTEM",   "CPU, temp, heap & PSRAM",
@@ -59,7 +59,7 @@ const LangStrings STR[LANG_COUNT] = {
     "總覽", "選單", "系統監控", "追蹤器", "電池監控", "Wi-Fi 設定", "世界時鐘",
     "A:下頁 B:選單", "A:下項 B:選取", "A:下頁 B:選單", "B:選單",
     "長A:亮度 長B:待機", "長A:亮度", "1秒更新 長A:亮度", "長A:儲存", "ADC即時 長A:亮度", "長A:連線",
-    "A鍵: 下頁 B:選單", "城市時間",
+    "A鍵: 下頁 B:選單", "城市時間", "城市", "時間", "時差",
     "溫度", "記憶體", "電池", "CPU 曲線", "運行 %s 亮度:%u%%",
     "總覽",  "即時監控與 CPU 曲線",
     "系統",  "CPU 溫度 記憶體 PSRAM",

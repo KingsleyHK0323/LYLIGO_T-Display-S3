@@ -26,6 +26,11 @@ struct LangStrings {
   const char* fWcL;
   const char* fWcR;
 
+  // World Clock header labels (3)
+  const char* wcHdrCity;
+  const char* wcHdrTime;
+  const char* wcHdrOffset;
+
   // Overview labels (5)
   const char* lblTemp;
   const char* lblHeap;
