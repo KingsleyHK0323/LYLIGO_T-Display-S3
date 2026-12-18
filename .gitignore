@@ -1,0 +1,24 @@
+# PlatformIO build artifacts and cache
+.pio/
+
+# VS Code local folder
+.vscode/
+
+# Documentation and project governance files
+DOC/
+AGENTS.md
+Change Log.md
+
+# Agent and tool directories
+.agents/
+.opencode/
+
+# Local secrets and environment files
+.env
+*.secret
+secrets.h
+include/secrets.h
+
+# OS metadata files
+.DS_Store
+Thumbs.db

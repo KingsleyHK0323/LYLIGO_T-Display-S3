@@ -1,14 +1,16 @@
 #pragma once
+// Modified by OpenCode: World Clock feature
 #include "app_state.h"
 
 struct LangStrings {
-  // Top bar titles (6)
+  // Top bar titles (7)
   const char* tOverview;
   const char* tMenu;
   const char* tSystem;
   const char* tTracker;
   const char* tBattery;
   const char* tWifi;
+  const char* tWorldClock;
 
   // Footer hints: left (4) & right (6)
   const char* fOverviewL;
@@ -21,6 +23,8 @@ struct LangStrings {
   const char* fTrkR;
   const char* fBatR;
   const char* fWifiR;
+  const char* fWcL;
+  const char* fWcR;
 
   // Overview labels (5)
   const char* lblTemp;
@@ -29,12 +33,13 @@ struct LangStrings {
   const char* lblCpuTrace;
   const char* overviewTraceRightFmt;
 
-  // Menu items (13)
+  // Menu items (14)
   const char* mOverviewTitle;  const char* mOverviewDesc;
   const char* mSysTitle;       const char* mSysDesc;
   const char* mTrkTitle;       const char* mTrkDesc;
   const char* mBatTitle;       const char* mBatDesc;
   const char* mWifiTitle;      const char* mWifiDesc;
+  const char* mWcTitle;        const char* mWcDesc;
   const char* mLangTitle;      const char* mLangDesc;
   const char* langBadge;
 

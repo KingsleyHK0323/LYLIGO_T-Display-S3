@@ -1,4 +1,5 @@
 #include "input.h"
+// Modified by OpenCode: World Clock feature
 #include <Arduino.h>
 #include <stdio.h>
 #include "app_state.h"
@@ -131,6 +132,10 @@ void pollButtons(uint32_t now) {
         lcdDrawCurrentView();
       } else if (currentView == VIEW_REMOTE) {
         remoteTab = (remoteTab + 1) % 2;
+        needsFullRedraw = true;
+        lcdDrawCurrentView();
+      } else if (currentView == VIEW_WORLD_CLOCK) {
+        nextWorldCity();
         needsFullRedraw = true;
         lcdDrawCurrentView();
       } else if (currentView < VIEW_CYCLE_COUNT) {

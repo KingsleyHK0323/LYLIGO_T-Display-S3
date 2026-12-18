@@ -1,4 +1,5 @@
 #include "ui_common.h"
+// Modified by OpenCode: World Clock feature
 #include <WiFi.h>
 #include <stdio.h>
 #include <time.h>
@@ -62,6 +63,7 @@ uint16_t menuAccent(uint8_t i) {
     case MENU_IDX_SYSTEM:   return UI_PURPLE;
     case MENU_IDX_TRACKER:  return UI_GREEN;
     case MENU_IDX_REMOTE:   return UI_TEAL;
+    case MENU_IDX_WORLD_CLOCK: return UI_ROSE;
     default:                return UI_AMBER;
   }
 }
@@ -74,6 +76,7 @@ const char* menuTitle(const LangStrings* s, uint8_t i) {
     case MENU_IDX_SYSTEM:   return s->mSysTitle;
     case MENU_IDX_TRACKER:  return s->mTrkTitle;
     case MENU_IDX_REMOTE:   return s->mRemoteTitle;
+    case MENU_IDX_WORLD_CLOCK: return s->mWcTitle;
     default:                return s->mLangTitle;
   }
 }
@@ -86,6 +89,7 @@ const char* menuDesc(const LangStrings* s, uint8_t i) {
     case MENU_IDX_SYSTEM:   return s->mSysDesc;
     case MENU_IDX_TRACKER:  return s->mTrkDesc;
     case MENU_IDX_REMOTE:   return s->mRemoteDesc;
+    case MENU_IDX_WORLD_CLOCK: return s->mWcDesc;
     default:                return s->mLangDesc;
   }
 }
@@ -98,6 +102,7 @@ ViewID menuTarget(uint8_t i) {
     case MENU_IDX_SYSTEM:   return VIEW_SYSTEM;
     case MENU_IDX_TRACKER:  return VIEW_TRACKER;
     case MENU_IDX_REMOTE:   return VIEW_REMOTE;
+    case MENU_IDX_WORLD_CLOCK: return VIEW_WORLD_CLOCK;
     default:                return VIEW_MENU;
   }
 }
@@ -212,6 +217,7 @@ void drawCurrentFooter() {
     case VIEW_SYSTEM:   drawFooter(s->fMenuOnlyL, s->fSysR,    VIEW_SYSTEM,   UI_PURPLE); break;
     case VIEW_TRACKER:  drawFooter(s->fMenuOnlyL, s->fTrkR,    VIEW_TRACKER,  UI_GREEN);  break;
     case VIEW_REMOTE:   drawFooter(s->fRemoteL,   s->fRemoteR, remoteTab,     UI_TEAL);   break;
+    case VIEW_WORLD_CLOCK: drawFooter(s->fWcL,   s->fWcR,   0,               UI_ROSE);   break;
     default: break;
   }
 }
@@ -249,6 +255,7 @@ void lcdDrawCurrentView() {
     case VIEW_BATTERY:  drawViewBattery(); break;
     case VIEW_WIFI:     drawViewWifi(); break;
     case VIEW_REMOTE:   drawViewRemote(); break;
+    case VIEW_WORLD_CLOCK: drawViewWorldClock(); break;
     default: break;
   }
 }

@@ -1,4 +1,5 @@
 #include "ui_pages.h"
+// Modified by OpenCode: World Clock feature
 #include <Arduino.h>
 #include <WiFi.h>
 #include <stdio.h>
@@ -7,6 +8,7 @@
 #include "../hal/font_render.h"
 #include "../hal/lcd_driver.h"
 #include "../i18n.h"
+#include "../world_clock.h"
 #include "../utils.h"
 #include "ui_common.h"
 
@@ -348,4 +350,84 @@ void drawViewRemote() {
 
   drawCurrentFooter();
   needsFullRedraw = false;
+}
+
+// ========================= World Clock Page =========================
+static uint8_t wcSelected = 0;
+static int     wcLastSec  = -1;
+
+void drawViewWorldClock() {
+  const LangStrings* s = &STR[currentLang];
+  time_t nowSec = time(nullptr);
+  bool   ntpOk  = (nowSec >= VALID_EPOCH_MIN);
+
+  if (needsFullRedraw) {
+    lcdFillScreen(UI_BG);
+    drawTopBar(s->tWorldClock, UI_ROSE, VIEW_WORLD_CLOCK);
+    drawCurrentFooter();
+    wcLastSec = -1;
+    needsFullRedraw = false;
+  } else {
+    drawTopBar(s->tWorldClock, UI_ROSE, VIEW_WORLD_CLOCK);
+  }
+
+  // Only redraw content when the second changes (or on full redraw)
+  int clkKey = ntpOk ? (int)((nowSec % 86400)) : -1;
+  if (clkKey == wcLastSec && !needsFullRedraw) return;
+  wcLastSec = clkKey;
+
+  // Header row
+  drawText(16, 29, "CITY",    UI_TEXT_MUTE, UI_BG);
+  drawText(70, 29, s->mWcTitle, UI_TEXT_MUTE, UI_BG);
+  drawTextRightWidth(210, 29, "TIME", 80, UI_TEXT_MUTE, UI_BG);
+  drawTextRightWidth(304, 29, "OFFSET", 24, UI_TEXT_MUTE, UI_BG);
+  lcdFillRect(16, 44, 288, 1, UI_BORDER);
+
+  const uint8_t rowCount = 5;
+  const uint16_t rowY0   = 52;
+  const uint16_t rowH    = 17;
+
+  for (uint8_t i = 0; i < rowCount; i++) {
+    uint8_t cityId = (wcSelected + i) % WC_CATALOG_COUNT;
+    uint16_t y     = rowY0 + i * (rowH + 2);
+    bool sel       = (i == 0);
+
+    WorldCityTime wt;
+    computeWorldCityTime(nowSec, cityId, &wt);
+
+    uint16_t bg = sel ? UI_PANEL_SEL : UI_BG;
+    uint16_t fg = sel ? UI_TEXT : UI_TEXT_DIM;
+    uint16_t acc = sel ? UI_ROSE : UI_TEXT_MUTE;
+
+    lcdFillRect(16, y, 288, rowH, bg);
+    if (sel) drawRectOutline(16, y, 288, rowH, UI_ROSE);
+
+    // City code
+    drawText(22, y + 3, wt.code, acc, bg);
+    // City name
+    drawTextWidth(70, y + 3, wt.name, 120, fg, bg);
+    // Local time (HH:MM)
+    char hmBuf[8];
+    const char* amPm = "";
+    formatWorldClockHm(&wt, false, hmBuf, sizeof(hmBuf), &amPm);
+    drawTextRightWidth(210, y + 3, hmBuf, 80, fg, bg);
+    // UTC offset
+    char offBuf[16];
+    formatUtcOffset(wt.offsetMin, offBuf, sizeof(offBuf));
+    drawTextRightWidth(304, y + 3, offBuf, 24, UI_TEXT_MUTE, bg);
+    // Day/night indicator dot
+    uint16_t dotCol = wt.isDay ? UI_GREEN : UI_PURPLE;
+    lcdFillRect(296, y + rowH/2 - 2, 4, 4, dotCol);
+  }
+
+  if (!ntpOk) {
+    drawText(16, 120, "Waiting for NTP sync...", UI_TEXT_MUTE, UI_BG);
+  }
+
+  drawCurrentFooter();
+}
+
+void nextWorldCity() {
+  wcSelected = (wcSelected + 1) % WC_CATALOG_COUNT;
+  needsFullRedraw = true;
 }

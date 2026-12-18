@@ -1,4 +1,5 @@
 #pragma once
+// Modified by OpenCode: World Clock feature
 #include <Arduino.h>
 #include <time.h>
 #include "config.h"
@@ -14,10 +15,11 @@ enum ViewID : uint8_t {
   VIEW_BATTERY,                    // Quick Cycle 2/3
   VIEW_WIFI,                       // Quick Cycle 3/3
   VIEW_CYCLE_COUNT,                // = 3, A-key infinite cycle limit
-  VIEW_MENU = VIEW_CYCLE_COUNT,    // Default Menu hub (cursor shows 1/7..7/7)
+  VIEW_MENU = VIEW_CYCLE_COUNT,    // Default Menu hub (cursor shows 1/8..8/8)
   VIEW_SYSTEM,                     // Menu-only (1/1)
   VIEW_TRACKER,                    // Menu-only (1/1)
-  VIEW_REMOTE                      // Menu-only (2 tabs: 1/2 <-> 2/2)
+  VIEW_REMOTE,                     // Menu-only (2 tabs: 1/2 <-> 2/2)
+  VIEW_WORLD_CLOCK                 // World Clock (1/1)
 };
 
 enum MenuIndex : uint8_t {
@@ -29,9 +31,10 @@ enum MenuIndex : uint8_t {
   MENU_IDX_SYSTEM,
   MENU_IDX_TRACKER,
   MENU_IDX_REMOTE,
+  MENU_IDX_WORLD_CLOCK,
   // Global toggle
   MENU_IDX_LANG,
-  MENU_ITEM_COUNT                  // = 7
+  MENU_ITEM_COUNT                  // = 8
 };
 
 enum SleepMode : uint8_t {

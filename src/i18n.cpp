@@ -1,18 +1,21 @@
 #include "i18n.h"
+// Modified by OpenCode: World Clock feature
 
 const LangStrings STR[LANG_COUNT] = {
   // -------- English --------
   {
-    "OVERVIEW", "MENU", "SYSTEM", "TRACKER", "BATTERY", "WI-FI",
+    "OVERVIEW", "MENU", "SYSTEM", "TRACKER", "BATTERY", "WI-FI", "WORLD CLOCK",
     "A:NEXT B:MENU", "A:NEXT B:OK", "A:NEXT B:MENU", "B:MENU",
-    "HOLD A:BL B:SLP", "HOLD A:BL", "1s HOLD A:BL", "HOLD A:SAVE", "ADC HOLD A:BL", "HOLD A:RETRY",
+    "HOLD A:BL B:SLP", "HOLD A:BL", "1s HOLD A:BL", "HOLD A:SAVE", "ADC HOLD A:BL", "HOLD A:RETRY", "A:NEXT B:MENU", "B:MENU",
     "TEMP", "HEAP", "BAT", "CPU TRACE", "UP %s  BL:%u%%",
     "OVERVIEW", "CPU trace & live stats",
     "SYSTEM",   "CPU, temp, heap & PSRAM",
     "TRACKER",  "Link, cache & IO monitor",
     "BATTERY",  "Voltage, ADC & charge",
     "WI-FI",    "SSID, IP, RSSI & web",
-    "LANG",     "English / 繁體中文", "EN",
+    "WORLD CLOCK", "World Clock",
+    "LANG",     "English / 繁體中文",
+    "EN",
     "UP %s  BAT %.2fV (%d%%)  BL:%u",
     "LINK STATUS", "LITTLEFS CACHE", "INPUTS & DISPLAY",
     "ONLINE", "OFFLINE", "Offline fallback", "RSSI: %d dBm",
@@ -53,15 +56,17 @@ const LangStrings STR[LANG_COUNT] = {
   },
   // -------- Traditional Chinese (100% covered by cjk_font12.h 110 glyphs) --------
   {
-    "總覽", "選單", "系統監控", "追蹤器", "電池監控", "Wi-Fi 設定",
+    "總覽", "選單", "系統監控", "追蹤器", "電池監控", "Wi-Fi 設定", "世界時鐘",
     "A:下頁 B:選單", "A:下項 B:選取", "A:下頁 B:選單", "B:選單",
     "長A:亮度 長B:待機", "長A:亮度", "1秒更新 長A:亮度", "長A:儲存", "ADC即時 長A:亮度", "長A:連線",
+    "A鍵: 下頁 B:選單", "城市時間",
     "溫度", "記憶體", "電池", "CPU 曲線", "運行 %s 亮度:%u%%",
     "總覽",  "即時監控與 CPU 曲線",
     "系統",  "CPU 溫度 記憶體 PSRAM",
     "追蹤",  "連線 離線快取 按鍵監控",
     "電池",  "電壓 ADC 原始值 電量",
     "Wi-Fi", "SSID IP 訊號 網頁設定",
+    "世界時鐘", "城市時間",
     "語言",  "繁體中文 / English", "繁中",
     "運行 %s 電池 %.2fV %d%% 亮度:%u",
     "連線狀態", "離線快取", "按鍵與背光",
