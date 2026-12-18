@@ -63,6 +63,8 @@ uint32_t toastUntilMs = 0;
 bool toastActive = false;
 bool toastDirty = false;
 
+uint8_t settingSel = 0;
+
 void requestToast(const char* msg, uint16_t color, uint32_t durMs) {
   snprintf(toastBuf, sizeof(toastBuf), "%s", msg);
   toastColor = color;

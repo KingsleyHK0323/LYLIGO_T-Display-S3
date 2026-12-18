@@ -31,6 +31,21 @@ struct LangStrings {
   const char* wcHdrTime;
   const char* wcHdrOffset;
 
+  // Setting page (13)
+  const char* tSetting;
+  const char* fSettingL;
+  const char* fSettingR;
+  const char* mSettingTitle;
+  const char* mSettingDesc;
+  const char* stBacklight;
+  const char* stSleepMode;
+  const char* stTimezone;
+  const char* stCacheInterval;
+  const char* stSaveReturn;
+  const char* stSleepNight;
+  const char* stSleepLight;
+  const char* stSleepDeep;
+
   // Overview labels (5)
   const char* lblTemp;
   const char* lblHeap;

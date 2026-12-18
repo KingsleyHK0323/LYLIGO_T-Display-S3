@@ -64,6 +64,7 @@ uint16_t menuAccent(uint8_t i) {
     case MENU_IDX_TRACKER:  return UI_GREEN;
     case MENU_IDX_REMOTE:   return UI_TEAL;
     case MENU_IDX_WORLD_CLOCK: return UI_ROSE;
+    case MENU_IDX_SETTING:       return UI_PURPLE;
     default:                return UI_AMBER;
   }
 }
@@ -77,6 +78,7 @@ const char* menuTitle(const LangStrings* s, uint8_t i) {
     case MENU_IDX_TRACKER:  return s->mTrkTitle;
     case MENU_IDX_REMOTE:   return s->mRemoteTitle;
     case MENU_IDX_WORLD_CLOCK: return s->mWcTitle;
+    case MENU_IDX_SETTING:       return s->mSettingTitle;
     default:                return s->mLangTitle;
   }
 }
@@ -90,6 +92,7 @@ const char* menuDesc(const LangStrings* s, uint8_t i) {
     case MENU_IDX_TRACKER:  return s->mTrkDesc;
     case MENU_IDX_REMOTE:   return s->mRemoteDesc;
     case MENU_IDX_WORLD_CLOCK: return s->mWcDesc;
+    case MENU_IDX_SETTING:       return s->mSettingDesc;
     default:                return s->mLangDesc;
   }
 }
@@ -103,6 +106,7 @@ ViewID menuTarget(uint8_t i) {
     case MENU_IDX_TRACKER:  return VIEW_TRACKER;
     case MENU_IDX_REMOTE:   return VIEW_REMOTE;
     case MENU_IDX_WORLD_CLOCK: return VIEW_WORLD_CLOCK;
+    case MENU_IDX_SETTING:       return VIEW_SETTING;
     default:                return VIEW_MENU;
   }
 }
@@ -218,6 +222,7 @@ void drawCurrentFooter() {
     case VIEW_TRACKER:  drawFooter(s->fMenuOnlyL, s->fTrkR,    VIEW_TRACKER,  UI_GREEN);  break;
     case VIEW_REMOTE:   drawFooter(s->fRemoteL,   s->fRemoteR, remoteTab,     UI_TEAL);   break;
     case VIEW_WORLD_CLOCK: drawFooter(s->fWcL,   s->fWcR,   0,               UI_ROSE);   break;
+    case VIEW_SETTING:     drawFooter(s->fSettingL, s->fSettingR, 0, UI_PURPLE);   break;
     default: break;
   }
 }
@@ -256,6 +261,7 @@ void lcdDrawCurrentView() {
     case VIEW_WIFI:     drawViewWifi(); break;
     case VIEW_REMOTE:   drawViewRemote(); break;
     case VIEW_WORLD_CLOCK: drawViewWorldClock(); break;
+    case VIEW_SETTING:     drawViewSetting(); break;
     default: break;
   }
 }

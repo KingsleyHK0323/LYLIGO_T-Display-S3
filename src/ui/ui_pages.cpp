@@ -429,3 +429,91 @@ void nextWorldCity() {
   wcSelected = (wcSelected + 1) % WC_CATALOG_COUNT;
   needsFullRedraw = true;
 }
+
+static const char* settingHint(uint8_t selIdx) {
+  const LangStrings* s = &STR[currentLang];
+  if (selIdx == 4) return s->fSettingL;
+  return "A:ADJ B:BACK";
+}
+
+// ========================= Setting Page =========================
+static void formatTzOffset(int16_t offsetMin, char* out, size_t size) {
+  int h = offsetMin / 60;
+  int m = abs(offsetMin % 60);
+  snprintf(out, size, "%s%02d:%02d", (h < 0) ? "-" : "+", abs(h), m);
+}
+
+static const uint16_t cacheIntervals[] = {30, 60, 120, 300, 600};
+
+void drawViewSetting() {
+  const LangStrings* s = &STR[currentLang];
+  if (needsFullRedraw) {
+    lcdFillScreen(UI_BG);
+    drawTopBar(s->tSetting, UI_PURPLE, VIEW_SETTING);
+    drawCurrentFooter();
+    needsFullRedraw = false;
+  } else {
+    drawTopBar(s->tSetting, UI_PURPLE, VIEW_SETTING);
+  }
+
+  // Clamp selection
+  if (settingSel > 4) settingSel = 4;
+
+  const uint16_t rowY0 = 29;
+  const uint16_t rowH  = 21;
+  const uint8_t  rowCount = 5;
+
+  for (uint8_t i = 0; i < rowCount; i++) {
+    uint16_t y = rowY0 + i * rowH;
+    bool sel = (i == settingSel);
+    uint16_t bg = sel ? UI_PANEL_SEL : UI_BG;
+    uint16_t fg = sel ? UI_TEXT : UI_TEXT_DIM;
+    uint16_t acc = sel ? UI_PURPLE : UI_TEXT_MUTE;
+
+    lcdFillRect(16, y, 288, rowH, bg);
+    if (sel) drawRectOutline(16, y, 288, rowH, UI_PURPLE);
+
+    // Label
+    const char* label = "";
+    switch (i) {
+      case 0: label = s->stBacklight; break;
+      case 1: label = s->stSleepMode; break;
+      case 2: label = s->stTimezone;  break;
+      case 3: label = s->stCacheInterval; break;
+      case 4: label = s->stSaveReturn; break;
+    }
+    drawText(22, y + 4, label, acc, bg);
+
+    // Value
+    char valBuf[32];
+    switch (i) {
+      case 0: // Backlight
+        snprintf(valBuf, sizeof(valBuf), "%u (%u%%)", (unsigned)backlightLevel,
+                 (unsigned)((uint32_t)backlightLevel * 100U / 255U));
+        drawTextRightWidth(294, y + 4, valBuf, 24, fg, bg);
+        break;
+      case 1: // Sleep Mode
+        switch (cfg.sleepMode) {
+          case SLEEP_LIGHT: snprintf(valBuf, sizeof(valBuf), "%s", s->stSleepLight); break;
+          case SLEEP_DEEP:  snprintf(valBuf, sizeof(valBuf), "%s", s->stSleepDeep);  break;
+          default:          snprintf(valBuf, sizeof(valBuf), "%s", s->stSleepNight); break;
+        }
+        drawTextRightWidth(294, y + 4, valBuf, 24, fg, bg);
+        break;
+      case 2: // Timezone
+        formatTzOffset(cfg.tzOffsetMin, valBuf, sizeof(valBuf));
+        drawTextRightWidth(294, y + 4, valBuf, 24, fg, bg);
+        break;
+      case 3: // Cache Interval
+        snprintf(valBuf, sizeof(valBuf), "%u s", (unsigned)cfg.cacheIntervalSec);
+        drawTextRightWidth(294, y + 4, valBuf, 24, fg, bg);
+        break;
+      case 4: // Save & Return
+        drawTextRightWidth(294, y + 4, s->stSaveReturn, 24, fg, bg);
+        break;
+    }
+  }
+
+  lcdFillRect(16, 134, 288, 1, UI_BORDER);
+  drawText(16, 140, settingHint(settingSel), UI_TEXT_DIM, UI_BG);
+}

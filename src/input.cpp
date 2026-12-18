@@ -138,6 +138,37 @@ void pollButtons(uint32_t now) {
         nextWorldCity();
         needsFullRedraw = true;
         lcdDrawCurrentView();
+      } else if (currentView == VIEW_SETTING) {
+        // Adjust selected setting
+        switch (settingSel) {
+          case 0: // Backlight
+            backlightLevel = (uint8_t)((backlightLevel + 16) % 256);
+            break;
+          case 1: // Sleep Mode: NIGHT -> LIGHT -> DEEP -> NIGHT
+            cfg.sleepMode = (SleepMode)((cfg.sleepMode + 1) % 3);
+            break;
+          case 2: // Timezone: +30 min steps, wrap -720..840
+            cfg.tzOffsetMin = (int16_t)((cfg.tzOffsetMin + 30 > 840) ? -720 : cfg.tzOffsetMin + 30);
+            break;
+          case 3: // Cache Interval: 30 -> 60 -> 120 -> 300 -> 600 -> 30
+            {
+              const uint16_t intervals[] = {30, 60, 120, 300, 600};
+              uint8_t idx = 0;
+              for (uint8_t j = 0; j < 5; j++) {
+                if (cfg.cacheIntervalSec == intervals[j]) { idx = j; break; }
+              }
+              cfg.cacheIntervalSec = intervals[(idx + 1) % 5];
+            }
+            break;
+          case 4: // Save & Return
+            saveConfig();
+            currentView = VIEW_MENU;
+            needsFullRedraw = true;
+            lcdDrawCurrentView();
+            return;
+        }
+        needsFullRedraw = true;
+        lcdDrawCurrentView();
       } else if (currentView < VIEW_CYCLE_COUNT) {
         // Infinite Quick Cycle: OVERVIEW (1/3) -> BATTERY (2/3) -> WI-FI (3/3) -> OVERVIEW
         currentView = (ViewID)((currentView + 1) % VIEW_CYCLE_COUNT);
@@ -171,6 +202,10 @@ void pollButtons(uint32_t now) {
           currentView = menuTarget(menuSelected);
           needsFullRedraw = true;
         }
+      } else if (currentView == VIEW_SETTING) {
+        saveConfig();
+        currentView = VIEW_MENU;
+        needsFullRedraw = true;
       } else {
         currentView = VIEW_MENU;
         needsFullRedraw = true;

@@ -19,7 +19,8 @@ enum ViewID : uint8_t {
   VIEW_SYSTEM,                     // Menu-only (1/1)
   VIEW_TRACKER,                    // Menu-only (1/1)
   VIEW_REMOTE,                     // Menu-only (2 tabs: 1/2 <-> 2/2)
-  VIEW_WORLD_CLOCK                 // World Clock (1/1)
+  VIEW_WORLD_CLOCK,                // World Clock (1/1)
+  VIEW_SETTING                     // Setting Page (1/1)
 };
 
 enum MenuIndex : uint8_t {
@@ -32,9 +33,10 @@ enum MenuIndex : uint8_t {
   MENU_IDX_TRACKER,
   MENU_IDX_REMOTE,
   MENU_IDX_WORLD_CLOCK,
+  MENU_IDX_SETTING,       // Setting Page
   // Global toggle
   MENU_IDX_LANG,
-  MENU_ITEM_COUNT                  // = 8
+  MENU_ITEM_COUNT         // = 9
 };
 
 enum SleepMode : uint8_t {
@@ -112,6 +114,9 @@ extern uint16_t toastColor;
 extern uint32_t toastUntilMs;
 extern bool toastActive;
 extern bool toastDirty;
+
+// Setting Page: selected setting row (0..4)
+extern uint8_t settingSel;
 
 // Set toast state and mark dirty; loop() flushes via flushToast()
 void requestToast(const char* msg, uint16_t color = UI_GREEN, uint32_t durMs = 1600);

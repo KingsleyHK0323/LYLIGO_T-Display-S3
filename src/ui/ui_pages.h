@@ -9,3 +9,4 @@ void drawViewWifi();
 void drawViewRemote();
 void drawViewWorldClock();
 void nextWorldCity();
+void drawViewSetting();
